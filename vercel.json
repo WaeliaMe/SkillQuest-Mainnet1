@@ -42,6 +42,10 @@
         {
           "key": "Content-Security-Policy",
           "value": "frame-ancestors 'self' https://sandbox.minepi.com https://minepi.com https://*.minepi.com https://*.pinet.com https://app-cdn.minepi.com https://aistudio.google.com http://localhost:* http://127.0.0.1:*;"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "publickey-credentials-get=*"
         }
       ]
     }

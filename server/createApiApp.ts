@@ -761,6 +761,7 @@ export function createApiApp(): express.Express {
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.removeHeader('X-Frame-Options');
     res.setHeader('Content-Security-Policy', buildCspHeader(req));
+    res.setHeader('Permissions-Policy', 'publickey-credentials-get=*');
     next();
   });
 

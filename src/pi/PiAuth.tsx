@@ -368,6 +368,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
   const sdkPaymentsAuthedRef = useRef(false);
   const lastInterstitialAtRef = useRef(0);
   const interstitialBusyRef = useRef(false);
+  const [adsUnsupportedBySdk, setAdsUnsupportedBySdk] = useState(false);
   const [piSdkAvailable, setPiSdkAvailable] = useState<boolean>(
     () => typeof window !== 'undefined' && Boolean(window.Pi)
   );
@@ -825,32 +826,56 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [showToast]);
 
-  const checkAdNetworkSupport = useCallback(
+  const runWithTimeout = useCallback(async <T,>(promise: Promise<T>, ms: number, timeoutMsg: string): Promise<T> => {
+    let timer: number | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<T>((_, reject) => {
+          timer = window.setTimeout(() => reject(new Error(timeoutMsg)), ms);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) window.clearTimeout(timer);
+    }
+  }, []);
+
+  const detectPiNativeRuntime = useCallback(
     async (pi: PiSdk): Promise<boolean> => {
-      if (nativeFeatures.length > 0) {
-        return nativeFeatures.includes('ad_network');
+      if (isPiBrowserOrSandboxHost() || nativeFeatures.length > 0) {
+        return true;
       }
       if (typeof pi.nativeFeaturesList === 'function') {
         try {
-          const features = await pi.nativeFeaturesList();
-          if (Array.isArray(features) && features.length > 0) {
-            setNativeFeatures(features);
-            return features.includes('ad_network');
+          const features = await runWithTimeout(
+            pi.nativeFeaturesList(),
+            2500,
+            'Pi native bridge unavailable outside Pi Browser.'
+          );
+          if (Array.isArray(features)) {
+            if (features.length > 0) {
+              setNativeFeatures(features);
+            }
+            return true;
           }
         } catch {
           // Outside Pi Browser native bridge
         }
       }
-      return isPiBrowserOrSandboxHost() && Boolean(pi.Ads && typeof pi.Ads.showAd === 'function');
+      return false;
     },
-    [nativeFeatures]
+    [nativeFeatures.length, runWithTimeout]
   );
 
   const ensureSdkAuthenticatedForAds = useCallback(
     async (pi: PiSdk): Promise<boolean> => {
       if (sdkUserAuthedRef.current) return true;
       try {
-        const authRes = await pi.authenticate(['username'], handleIncompletePayment);
+        const authRes = await runWithTimeout(
+          pi.authenticate(['username'], handleIncompletePayment),
+          20_000,
+          'Pi authentication timed out.'
+        );
         sdkUserAuthedRef.current = true;
         if (!user && authRes?.accessToken) {
           const verifyRes = await fetch('/api/pi/verify', {
@@ -875,8 +900,29 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [handleIncompletePayment, linkPiAccountHandle, user]
+    [handleIncompletePayment, linkPiAccountHandle, runWithTimeout, user]
   );
+
+  const formatAdsUnsupportedReason = useCallback(() => {
+    if (PI_SANDBOX_ENABLED) {
+      return translateTriOrMulti(preferredLanguage, {
+        en: 'Pi Developer Ad Network is not supported inside Pi Sandbox. Open the live app directly in Pi Browser.',
+        ar: 'شبكة إعلانات Pi غير مدعومة داخل وضع Sandbox؛ افتح رابط التطبيق مباشرة في متصفح Pi Browser على الشبكة الرئيسية.',
+        fr: 'Pi Ad Network n’est pas disponible en mode Sandbox. Ouvrez l’app directement dans Pi Browser.',
+        es: 'Pi Ad Network no funciona en modo Sandbox. Abre la app directamente en Pi Browser.',
+        de: 'Pi Ad Network wird im Sandbox-Modus nicht unterstützt. Öffne die App direkt im Pi Browser.',
+        tr: 'Pi Reklam Ağı Sandbox modunda desteklenmez. Uygulamayı doğrudan Pi Browser içinde açın.',
+      });
+    }
+    return translateTriOrMulti(preferredLanguage, {
+      en: 'Pi Ads are not available in this Pi Browser build. Update Pi Browser or verify Dev Ad Network approval.',
+      ar: 'إعلانات Pi غير متاحة في هذه النسخة من Pi Browser حالياً. حدّث Pi Browser وتأكد من تفعيل التطبيق في شبكة إعلانات Pi.',
+      fr: 'Pi Ads indisponible dans cette version de Pi Browser. Mettez à jour Pi Browser ou vérifiez l’approbation Dev Ad Network.',
+      es: 'Pi Ads no está disponible en esta versión de Pi Browser. Actualiza Pi Browser o verifica tu aprobación.',
+      de: 'Pi Ads in dieser Pi-Browser-Version nicht verfügbar. Bitte aktualisieren oder Ad-Network-Freigabe prüfen.',
+      tr: 'Pi Reklamları bu Pi Browser sürümünde kullanılamıyor. Pi Browser’ı güncelleyin veya Dev Ad Network onayını kontrol edin.',
+    });
+  }, [preferredLanguage]);
 
   const showRewardedAd = useCallback(
     async (
@@ -888,7 +934,8 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       setAdBusy(true);
       try {
         const pi = await loadPiSdk();
-        if (!pi.Ads || typeof pi.Ads.showAd !== 'function' || (!isPiBrowserOrSandboxHost() && nativeFeatures.length === 0)) {
+        const inPiRuntime = await detectPiNativeRuntime(pi);
+        if (!pi.Ads || typeof pi.Ads.showAd !== 'function' || !inPiRuntime) {
           return {
             rewarded: false,
             reason: translateTriOrMulti(preferredLanguage, {
@@ -898,21 +945,6 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
               es: 'Abre SkillQuest dentro de Pi Browser para ver anuncios con recompensa Pi.',
               de: 'Öffne SkillQuest im Pi Browser, um Pi Rewarded Ads anzusehen.',
               tr: 'Ödüllü Pi reklamları için SkillQuest’i Pi Browser içinde açın.',
-            }),
-          };
-        }
-
-        const adNetworkSupported = await checkAdNetworkSupport(pi);
-        if (!adNetworkSupported) {
-          return {
-            rewarded: false,
-            reason: translateTriOrMulti(preferredLanguage, {
-              en: 'Please update your Pi Browser app to support Pi Developer Ad Network.',
-              ar: 'يرجى تحديث متصفح Pi Browser ليدعم شبكة إعلانات Pi.',
-              fr: 'Veuillez mettre à jour Pi Browser pour activer Pi Ad Network.',
-              es: 'Actualiza Pi Browser para habilitar Pi Developer Ad Network.',
-              de: 'Bitte aktualisiere Pi Browser, um das Pi Ad Network zu nutzen.',
-              tr: 'Pi Reklam Ağı için lütfen Pi Browser uygulamanızı güncelleyin.',
             }),
           };
         }
@@ -932,20 +964,22 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
           };
         }
 
-        const readyState = await pi.Ads.isAdReady('rewarded');
+        const readyState = await runWithTimeout(
+          pi.Ads.isAdReady('rewarded'),
+          12_000,
+          'Timed out checking Pi Ad availability.'
+        );
         if (!readyState.ready) {
-          const reqRes = await pi.Ads.requestAd('rewarded');
+          const reqRes = await runWithTimeout(
+            pi.Ads.requestAd('rewarded'),
+            15_000,
+            'Timed out requesting Pi Ad.'
+          );
           if (reqRes.result === 'ADS_NOT_SUPPORTED') {
+            setAdsUnsupportedBySdk(true);
             return {
               rewarded: false,
-              reason: translateTriOrMulti(preferredLanguage, {
-                en: 'Please update your Pi Browser app to support Pi Ads.',
-                ar: 'يرجى تحديث متصفح Pi Browser لدعم إعلانات Pi.',
-                fr: 'Veuillez mettre à jour Pi Browser pour supporter Pi Ads.',
-                es: 'Actualiza Pi Browser para soportar Pi Ads.',
-                de: 'Bitte aktualisiere den Pi Browser für Pi Ads.',
-                tr: 'Pi Ads için Pi Browser uygulamasını güncelleyin.',
-              }),
+              reason: formatAdsUnsupportedReason(),
             };
           }
           if (reqRes.result !== 'AD_LOADED') {
@@ -973,16 +1007,10 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (showRes.result === 'ADS_NOT_SUPPORTED') {
+          setAdsUnsupportedBySdk(true);
           return {
             rewarded: false,
-            reason: translateTriOrMulti(preferredLanguage, {
-              en: 'Please update your Pi Browser app to support Pi Ads.',
-              ar: 'يرجى تحديث متصفح Pi Browser لدعم إعلانات Pi.',
-              fr: 'Veuillez mettre à jour Pi Browser pour supporter Pi Ads.',
-              es: 'Actualiza Pi Browser para soportar Pi Ads.',
-              de: 'Bitte aktualisiere den Pi Browser für Pi Ads.',
-              tr: 'Pi Ads için Pi Browser uygulamasını güncelleyin.',
-            }),
+            reason: formatAdsUnsupportedReason(),
           };
         }
 
@@ -1197,11 +1225,12 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       }
     },
     [
-      checkAdNetworkSupport,
+      detectPiNativeRuntime,
       ensureSdkAuthenticatedForAds,
-      nativeFeatures.length,
+      formatAdsUnsupportedReason,
       preferredLanguage,
       pushPiNotification,
+      runWithTimeout,
     ]
   );
 
@@ -1213,24 +1242,43 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     interstitialBusyRef.current = true;
     try {
       const pi = await loadPiSdk();
-      if (!pi.Ads || typeof pi.Ads.showAd !== 'function' || (!isPiBrowserOrSandboxHost() && nativeFeatures.length === 0)) {
+      const inPiRuntime = await detectPiNativeRuntime(pi);
+      if (!pi.Ads || typeof pi.Ads.showAd !== 'function' || !inPiRuntime) {
         return { shown: false, result: 'ADS_NOT_SUPPORTED' };
       }
 
-      const adNetworkSupported = await checkAdNetworkSupport(pi);
-      if (!adNetworkSupported) {
-        return { shown: false, result: 'ADS_NOT_SUPPORTED' };
-      }
-
-      const isAdReadyResponse = await pi.Ads.isAdReady('interstitial');
+      const isAdReadyResponse = await runWithTimeout(
+        pi.Ads.isAdReady('interstitial'),
+        12_000,
+        'Timed out checking Pi interstitial ad.'
+      );
       if (isAdReadyResponse.ready !== true) {
-        const requestAdResponse = await pi.Ads.requestAd('interstitial');
+        const requestAdResponse = await runWithTimeout(
+          pi.Ads.requestAd('interstitial'),
+          15_000,
+          'Timed out requesting Pi interstitial ad.'
+        );
+        if (requestAdResponse.result === 'ADS_NOT_SUPPORTED') {
+          setAdsUnsupportedBySdk(true);
+          return { shown: false, result: requestAdResponse.result };
+        }
         if (requestAdResponse.result !== 'AD_LOADED') {
           return { shown: false, result: requestAdResponse.result };
         }
       }
 
-      const showAdResponse = await pi.Ads.showAd('interstitial');
+      let showAdResponse = await pi.Ads.showAd('interstitial');
+      if (showAdResponse.result === 'USER_UNAUTHENTICATED') {
+        sdkUserAuthedRef.current = false;
+        const reauthed = await ensureSdkAuthenticatedForAds(pi);
+        if (reauthed) {
+          showAdResponse = await pi.Ads.showAd('interstitial');
+        }
+      }
+      if (showAdResponse.result === 'ADS_NOT_SUPPORTED') {
+        setAdsUnsupportedBySdk(true);
+        return { shown: false, result: showAdResponse.result };
+      }
       if (showAdResponse.result === 'AD_CLOSED') {
         lastInterstitialAtRef.current = Date.now();
         return { shown: true, result: showAdResponse.result };
@@ -1244,7 +1292,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       interstitialBusyRef.current = false;
     }
-  }, [checkAdNetworkSupport, nativeFeatures.length]);
+  }, [detectPiNativeRuntime, ensureSdkAuthenticatedForAds, runWithTimeout]);
 
   const startPiPayment = useCallback(
     async ({
@@ -1259,21 +1307,8 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       setPaymentBusy(true);
       try {
         const pi = await loadPiSdk();
-        if (typeof pi.createPayment !== 'function') {
-          return {
-            success: false,
-            error: translateTriOrMulti(preferredLanguage, {
-              en: 'Pi Payments require Pi Browser.',
-              ar: 'تتطلب مدفوعات Pi فتح التطبيق داخل Pi Browser.',
-              fr: 'Les paiements Pi nécessitent Pi Browser.',
-              es: 'Los pagos Pi requieren Pi Browser.',
-              de: 'Pi-Zahlungen erfordern den Pi Browser.',
-              tr: 'Pi ödemeleri için Pi Browser gereklidir.',
-            }),
-          };
-        }
-
-        if (!isPiBrowserOrSandboxHost() && nativeFeatures.length === 0) {
+        const inPiRuntime = await detectPiNativeRuntime(pi);
+        if (typeof pi.createPayment !== 'function' || !inPiRuntime) {
           return {
             success: false,
             error: translateTriOrMulti(preferredLanguage, {
@@ -1291,8 +1326,9 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         if (!sdkPaymentsAuthedRef.current || !activeUser) {
           try {
             const authRes = await pi.authenticate(['username', 'payments'], handleIncompletePayment);
+            sdkUserAuthedRef.current = true;
             sdkPaymentsAuthedRef.current = true;
-            if (!activeUser && authRes?.accessToken) {
+            if ((!activeUser || (authRes?.user?.uid && authRes.user.uid !== activeUser.uid)) && authRes?.accessToken) {
               const verifyRes = await fetch('/api/pi/verify', {
                 method: 'POST',
                 credentials: 'include',
@@ -1341,122 +1377,157 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
             }
           };
 
-          pi.createPayment!(
-            {
-              amount,
-              memo,
-              metadata: { benefit, uid: activeUser.uid },
-            },
-            {
-              onReadyForServerApproval: async (paymentId) => {
-                const fbUid = auth.currentUser?.uid;
-                if (fbUid && auth.currentUser?.emailVerified) {
-                  void createOrCompletePaymentInFirestore(fbUid, {
-                    paymentId,
-                    amountPi: amount,
-                    memo,
-                    status: 'pending',
-                    benefit,
-                  }).catch(() => {});
-                }
-                const approveRes = await fetch('/api/pi/payments/approve', {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'SkillQuest',
-                  },
-                  body: JSON.stringify({ paymentId }),
-                });
-                if (!approveRes.ok) {
-                  const errBody = (await approveRes.json().catch(() => ({}))) as { error?: string };
-                  finish({
-                    success: false,
-                    paymentId,
-                    error: errBody.error || 'Server payment approval failed.',
-                  });
-                }
+          try {
+            pi.createPayment!(
+              {
+                amount,
+                memo,
+                metadata: { benefit, uid: activeUser.uid },
               },
-              onReadyForServerCompletion: async (paymentId, txid) => {
-                const completeRes = await fetch('/api/pi/payments/complete', {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'X-Requested-With': 'SkillQuest',
-                  },
-                  body: JSON.stringify({ paymentId, txid }),
-                });
-                const fbUid = auth.currentUser?.uid;
-                if (completeRes.ok) {
+              {
+                onReadyForServerApproval: async (paymentId) => {
+                  try {
+                    const fbUid = auth.currentUser?.uid;
+                    if (fbUid && auth.currentUser?.emailVerified) {
+                      void createOrCompletePaymentInFirestore(fbUid, {
+                        paymentId,
+                        amountPi: amount,
+                        memo,
+                        status: 'pending',
+                        benefit,
+                      }).catch(() => {});
+                    }
+                    const approveRes = await fetch('/api/pi/payments/approve', {
+                      method: 'POST',
+                      credentials: 'include',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'SkillQuest',
+                      },
+                      body: JSON.stringify({ paymentId }),
+                    });
+                    if (!approveRes.ok) {
+                      const errBody = (await approveRes.json().catch(() => ({}))) as { error?: string };
+                      finish({
+                        success: false,
+                        paymentId,
+                        error: errBody.error || 'Server payment approval failed.',
+                      });
+                    }
+                  } catch (approveErr) {
+                    finish({
+                      success: false,
+                      paymentId,
+                      error:
+                        approveErr instanceof Error
+                          ? approveErr.message
+                          : 'Unable to approve payment on server.',
+                    });
+                  }
+                },
+                onReadyForServerCompletion: async (paymentId, txid) => {
+                  try {
+                    const completeRes = await fetch('/api/pi/payments/complete', {
+                      method: 'POST',
+                      credentials: 'include',
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'X-Requested-With': 'SkillQuest',
+                      },
+                      body: JSON.stringify({ paymentId, txid }),
+                    });
+                    const fbUid = auth.currentUser?.uid;
+                    if (completeRes.ok) {
+                      if (fbUid && auth.currentUser?.emailVerified) {
+                        void createOrCompletePaymentInFirestore(fbUid, {
+                          paymentId,
+                          amountPi: amount,
+                          memo,
+                          status: 'completed',
+                          txid,
+                          benefit,
+                        }).catch(() => {});
+                      }
+                      pushPiNotification(
+                        'Pi Payment Completed',
+                        `${memo} (${amount} π)`,
+                        'pi_reward'
+                      );
+                      finish({ success: true, paymentId, txid });
+                    } else {
+                      const errBody = (await completeRes.json().catch(() => ({}))) as {
+                        error?: string;
+                      };
+                      finish({
+                        success: false,
+                        paymentId,
+                        txid,
+                        error: errBody.error || 'Server payment completion failed.',
+                      });
+                    }
+                  } catch (completeErr) {
+                    finish({
+                      success: false,
+                      paymentId,
+                      txid,
+                      error:
+                        completeErr instanceof Error
+                          ? completeErr.message
+                          : 'Unable to complete payment on server.',
+                    });
+                  }
+                },
+                onCancel: (paymentId) => {
+                  const fbUid = auth.currentUser?.uid;
                   if (fbUid && auth.currentUser?.emailVerified) {
                     void createOrCompletePaymentInFirestore(fbUid, {
                       paymentId,
                       amountPi: amount,
                       memo,
-                      status: 'completed',
-                      txid,
+                      status: 'cancelled',
                       benefit,
                     }).catch(() => {});
                   }
-                  pushPiNotification(
-                    'Pi Payment Completed',
-                    `${memo} (${amount} π)`,
-                    'pi_reward'
-                  );
-                  finish({ success: true, paymentId, txid });
-                } else {
-                  const errBody = (await completeRes.json().catch(() => ({}))) as {
-                    error?: string;
-                  };
+                  finish({ success: false, paymentId, error: 'Payment was cancelled.' });
+                },
+                onError: (err) => {
+                  const msg = err?.message || 'Pi payment encountered an error.';
+                  if (/auth|scope|payment|incomplete/i.test(msg)) {
+                    sdkPaymentsAuthedRef.current = false;
+                  }
                   finish({
                     success: false,
-                    paymentId,
-                    txid,
-                    error: errBody.error || 'Server payment completion failed.',
+                    error: msg,
                   });
-                }
-              },
-              onCancel: (paymentId) => {
-                const fbUid = auth.currentUser?.uid;
-                if (fbUid && auth.currentUser?.emailVerified) {
-                  void createOrCompletePaymentInFirestore(fbUid, {
-                    paymentId,
-                    amountPi: amount,
-                    memo,
-                    status: 'cancelled',
-                    benefit,
-                  }).catch(() => {});
-                }
-                finish({ success: false, paymentId, error: 'Payment was cancelled.' });
-              },
-              onError: (err) => {
-                finish({
-                  success: false,
-                  error: err?.message || 'Pi payment encountered an error.',
-                });
-              },
-            }
-          );
+                },
+              }
+            );
+          } catch (createErr) {
+            finish({
+              success: false,
+              error:
+                createErr instanceof Error
+                  ? createErr.message
+                  : 'Unable to start Pi payment.',
+            });
+          }
         });
       } finally {
         setPaymentBusy(false);
       }
     },
-    [handleIncompletePayment, linkPiAccountHandle, nativeFeatures.length, preferredLanguage, pushPiNotification, user]
+    [detectPiNativeRuntime, handleIncompletePayment, linkPiAccountHandle, preferredLanguage, pushPiNotification, user]
   );
 
   const adsSupported = useMemo(() => {
-    if (nativeFeatures.length > 0) {
-      return nativeFeatures.includes('ad_network');
-    }
+    if (adsUnsupportedBySdk) return false;
     return (
       piSdkAvailable &&
-      isPiBrowserOrSandboxHost() &&
+      (isPiBrowserOrSandboxHost() || nativeFeatures.length > 0) &&
       typeof window !== 'undefined' &&
       Boolean(window.Pi?.Ads)
     );
-  }, [nativeFeatures, piSdkAvailable]);
+  }, [adsUnsupportedBySdk, nativeFeatures.length, piSdkAvailable]);
 
   const value = useMemo<PiAuthContextValue>(
     () => ({
