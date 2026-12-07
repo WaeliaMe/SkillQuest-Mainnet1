@@ -685,23 +685,43 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
 
       let authRes;
       let grantedPayments = false;
+      const extractErrMsg = (e: unknown): string => {
+        if (e instanceof Error && e.message) return e.message;
+        if (typeof e === 'string' && e.trim()) return e.trim();
+        if (e && typeof e === 'object' && 'message' in e && typeof (e as { message?: unknown }).message === 'string') {
+          return String((e as { message: string }).message);
+        }
+        return '';
+      };
+
       try {
         authRes = await pi.authenticate(['username', 'payments'], handleIncompletePayment);
         grantedPayments = true;
       } catch (scopeErr) {
-        const scopeMsg =
-          scopeErr instanceof Error ? scopeErr.message.toLowerCase() : String(scopeErr || '').toLowerCase();
-        if (scopeMsg.includes('payment') || scopeMsg.includes('scope')) {
-          authRes = await pi.authenticate(['username'], handleIncompletePayment);
-        } else if (
+        const rawMsg = extractErrMsg(scopeErr);
+        const scopeMsg = rawMsg.toLowerCase();
+        const userCancelled =
+          scopeMsg.includes('cancel') || scopeMsg.includes('denied') || scopeMsg.includes('declined');
+        if (
           (scopeMsg.includes('pi browser') || scopeMsg.includes('outside') || scopeMsg.includes('timeout')) &&
           typeof window !== 'undefined' &&
           window.self === window.top
         ) {
           startOAuthImplicitSignIn();
           return null;
+        }
+        if (!userCancelled) {
+          try {
+            authRes = await pi.authenticate(['username'], handleIncompletePayment);
+          } catch (fallbackErr) {
+            throw fallbackErr instanceof Error
+              ? fallbackErr
+              : new Error(extractErrMsg(fallbackErr) || rawMsg || 'Pi authentication failed.');
+          }
         } else {
-          throw scopeErr;
+          throw scopeErr instanceof Error
+            ? scopeErr
+            : new Error(rawMsg || 'Pi sign-in was cancelled.');
         }
       }
 
@@ -761,9 +781,11 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       return verifiedUser;
     } catch (err) {
       const message =
-        err instanceof Error
+        err instanceof Error && err.message
           ? err.message
-          : 'Pi sign-in failed. Open SkillQuest inside Pi Browser or Pi Sandbox.';
+          : typeof err === 'string' && err.trim()
+            ? err.trim()
+            : 'Pi sign-in failed. Open SkillQuest inside Pi Browser or Pi Sandbox.';
       setError(message);
       showToast('Pi Network', message, 'info');
       return null;

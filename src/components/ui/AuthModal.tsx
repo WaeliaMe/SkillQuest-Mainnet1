@@ -102,6 +102,12 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthSucces
   }, [initialMode, isOpen, isPasswordRecovery]);
 
   useEffect(() => {
+    if (isOpen && piError) {
+      setErrorMessage(piError);
+    }
+  }, [isOpen, piError]);
+
+  useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !submitting && !googleBusy) {

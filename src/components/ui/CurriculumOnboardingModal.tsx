@@ -47,6 +47,12 @@ export function CurriculumOnboardingModal({ isOpen, onClose }: CurriculumOnboard
     }
   }, [isOpen, profile.selectedCategoryId]);
 
+  useEffect(() => {
+    if (isOpen && piError) {
+      setAuthError(piError);
+    }
+  }, [isOpen, piError]);
+
   if (!isOpen) return null;
 
   const isRtl = preferredLanguage === 'ar';
