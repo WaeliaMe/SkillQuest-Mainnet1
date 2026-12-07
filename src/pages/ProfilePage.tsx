@@ -54,7 +54,7 @@ export function ProfilePage({ onOpenLogin }: { onOpenLogin?: () => void }) {
     isProSubscribed,
   } = useSkillQuest();
   const { isAuthenticated, googleUser, user: authUser, signOut } = useAuth();
-  const { user: piUser, signOut: piSignOut } = usePiUser();
+  const { user: piUser, isSandboxMode, signOut: piSignOut } = usePiUser();
   const [signingOut, setSigningOut] = useState(false);
 
   const isSignedIn = isAuthenticated || Boolean(piUser);
@@ -185,7 +185,7 @@ export function ProfilePage({ onOpenLogin }: { onOpenLogin?: () => void }) {
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-num tabular-nums text-[#FBBF24]">
-                {(profile.testPiBalance ?? 0).toFixed(2)} Test-π
+                {(profile.testPiBalance ?? 0).toFixed(2)} {isSandboxMode ? 'Test-π' : 'π'}
               </span>
               {isProSubscribed && (
                 <>

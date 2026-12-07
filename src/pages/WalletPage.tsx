@@ -54,7 +54,11 @@ export function WalletPage() {
     translateTriOrMulti(preferredLanguage, map);
   const isRtl = preferredLanguage === 'ar';
 
-  const [activeTab, setActiveTab] = useState<WalletTab>(selectedWalletTab);
+  const piUnit = isSandboxMode ? 'Test-π' : 'π';
+  const piName = isSandboxMode ? 'Test-Pi' : 'Pi';
+  const [activeTab, setActiveTab] = useState<WalletTab>(() =>
+    !isSandboxMode && selectedWalletTab === 'entry' ? 'deposit' : selectedWalletTab
+  );
   const [entryAmount, setEntryAmount] = useState('10');
   const [entryNote, setEntryNote] = useState('');
   const [depositAmount, setDepositAmount] = useState('5');
@@ -71,8 +75,8 @@ export function WalletPage() {
   const [statusFeedback, setStatusFeedback] = useState<string | null>(null);
 
   useEffect(() => {
-    setActiveTab(selectedWalletTab);
-  }, [selectedWalletTab]);
+    setActiveTab(!isSandboxMode && selectedWalletTab === 'entry' ? 'deposit' : selectedWalletTab);
+  }, [isSandboxMode, selectedWalletTab]);
 
   useEffect(() => {
     if (!withdrawAddress && (profile.piWalletAddress || piUser?.username)) {
@@ -108,19 +112,19 @@ export function WalletPage() {
     if (!Number.isFinite(parsed) || parsed <= 0) {
       setStatusFeedback(
         t({
-          en: 'Enter a valid Test-Pi deposit amount.',
-          ar: 'أدخل مبلغ إيداع Test-Pi صالحاً.',
-          fr: 'Saisissez un montant de dépôt Test-Pi valide.',
-          es: 'Ingresa un monto de depósito Test-Pi válido.',
-          de: 'Gib einen gültigen Test-Pi-Einzahlungsbetrag ein.',
-          tr: 'Geçerli bir Test-Pi yatırma tutarı girin.',
+          en: `Enter a valid ${piName} deposit amount.`,
+          ar: `أدخل مبلغ إيداع ${piName} صالحاً.`,
+          fr: `Saisissez un montant de dépôt ${piName} valide.`,
+          es: `Ingresa un monto de depósito ${piName} válido.`,
+          de: `Gib einen gültigen ${piName}-Einzahlungsbetrag ein.`,
+          tr: `Geçerli bir ${piName} yatırma tutarı girin.`,
         })
       );
       return;
     }
 
     const memo =
-      depositNote.trim() || `SkillQuest Wallet Deposit (${parsed} Test-Pi)`;
+      depositNote.trim() || `SkillQuest Wallet Deposit (${parsed} ${piName})`;
     const res = await startPiPayment({
       amount: Math.round(parsed * 10000) / 10000,
       memo,
@@ -131,12 +135,12 @@ export function WalletPage() {
       setStatusFeedback(
         res.error ||
           t({
-            en: 'Test-Pi deposit could not complete. Open in Pi Browser or use Enter Test-Pi.',
-            ar: 'تعذر إكمال الإيداع المباشر. افتح التطبيق داخل Pi Browser أو استخدم خيار "إدخال Test-Pi".',
-            fr: 'Le dépôt Test-Pi n’a pas abouti. Ouvrez Pi Browser ou utilisez Entrée directe.',
-            es: 'El depósito Test-Pi no se completó. Usa Pi Browser o Ingreso directo.',
-            de: 'Test-Pi-Einzahlung nicht abgeschlossen. Nutze Pi Browser oder Direkteingabe.',
-            tr: 'Test-Pi yatırımı tamamlanamadı. Pi Browser kullanın veya doğrudan giriş yapın.',
+            en: `${piName} deposit could not complete. Open SkillQuest inside Pi Browser.`,
+            ar: `تعذر إكمال الإيداع المباشر. افتح التطبيق داخل Pi Browser لإتمام الدفع بـ ${piName}.`,
+            fr: `Le dépôt ${piName} n’a pas abouti. Ouvrez Pi Browser.`,
+            es: `El depósito ${piName} no se completó. Usa Pi Browser.`,
+            de: `${piName}-Einzahlung nicht abgeschlossen. Nutze den Pi Browser.`,
+            tr: `${piName} yatırımı tamamlanamadı. Pi Browser kullanın.`,
           })
       );
       return;
@@ -165,7 +169,9 @@ export function WalletPage() {
     setStatusFeedback(null);
     const res = await startPiPayment({
       amount: MONTHLY_SUBSCRIPTION_PRICE_PI,
-      memo: 'SkillQuest Pro Monthly Subscription (Test-Pi)',
+      memo: isSandboxMode
+        ? 'SkillQuest Pro Monthly Subscription (Test-Pi)'
+        : 'SkillQuest Pro Monthly Subscription (Pi)',
       benefit: 'monthly_subscription',
     });
 
@@ -173,12 +179,12 @@ export function WalletPage() {
       setStatusFeedback(
         res.error ||
           t({
-            en: 'Direct Test-Pi payment requires Pi Browser. You can also activate the monthly plan using your Test-Pi wallet balance.',
-            ar: 'يتطلب الدفع المباشر فتح التطبيق في Pi Browser. يمكنك أيضاً التفعيل مباشرة من رصيد محفظة Test-Pi.',
-            fr: 'Le paiement direct requiert Pi Browser. Vous pouvez aussi payer avec votre solde Test-Pi.',
-            es: 'El pago directo requiere Pi Browser. También puedes pagar con tu saldo Test-Pi.',
-            de: 'Direktzahlung erfordert Pi Browser. Alternativ mit Test-Pi-Wallet-Guthaben zahlen.',
-            tr: 'Doğrudan ödeme Pi Browser gerektirir. Test-Pi cüzdan bakiyesiyle de ödeyebilirsiniz.',
+            en: `Direct ${piName} payment requires Pi Browser. You can also activate the monthly plan using your wallet balance.`,
+            ar: `يتطلب الدفع المباشر فتح التطبيق في Pi Browser. يمكنك أيضاً التفعيل مباشرة من رصيد محفظتك.`,
+            fr: `Le paiement direct requiert Pi Browser. Vous pouvez aussi payer avec votre solde.`,
+            es: `El pago directo requiere Pi Browser. También puedes pagar con tu saldo.`,
+            de: `Direktzahlung erfordert Pi Browser. Alternativ mit Wallet-Guthaben zahlen.`,
+            tr: `Doğrudan ödeme Pi Browser gerektirir. Cüzdan bakiyesiyle de ödeyebilirsiniz.`,
           })
       );
       return;
@@ -247,7 +253,7 @@ export function WalletPage() {
             <p className="text-xs font-mono-num font-semibold text-[#FBBF24] flex flex-wrap items-center gap-2">
               <span>Pi Network</span>
               <span aria-hidden="true">·</span>
-              <span>{isSandboxMode ? 'Test-Pi Sandbox' : 'Pi Network'}</span>
+              <span>{isSandboxMode ? 'Test-Pi Sandbox' : 'Mainnet Live'}</span>
               <span aria-hidden="true">·</span>
               <span>
                 {piUser
@@ -264,22 +270,22 @@ export function WalletPage() {
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-[#F3F4F6]">
               {t({
-                en: 'Test-Pi Wallet & Monthly Subscription',
-                ar: 'محفظة Test-Pi والاشتراك الشهري',
-                fr: 'Portefeuille Test-Pi & Abonnement Mensuel',
-                es: 'Billetera Test-Pi y Suscripción Mensual',
-                de: 'Test-Pi-Wallet & Monatsabonnement',
-                tr: 'Test-Pi Cüzdanı ve Aylık Abonelik',
+                en: `${piName} Wallet & Monthly Subscription`,
+                ar: `محفظة ${piName} والاشتراك الشهري`,
+                fr: `Portefeuille ${piName} & Abonnement Mensuel`,
+                es: `Billetera ${piName} y Suscripción Mensual`,
+                de: `${piName}-Wallet & Monatsabonnement`,
+                tr: `${piName} Cüzdanı ve Aylık Abonelik`,
               })}
             </h1>
             <p className="text-sm text-[#D1D5DB] leading-relaxed">
               {t({
-                en: 'Enter, deposit, and withdraw Test-Pi inside your wallet, inspect your future SQT token reserve, and unlock monthly Pro features.',
-                ar: 'أدخل، أودع، واسحب Test-Pi من محفظتك، وتابع رصيد توكن SQT المستقبلي (التعدين مغلق حاليًا)، واشترك في الباقة الشهرية الوحيدة لتفعيل المزايا المتقدمة.',
-                fr: 'Gérez vos Test-Pi, consultez votre réserve SQT future et activez votre abonnement mensuel.',
-                es: 'Ingresa, deposita y retira Test-Pi, revisa tu reserva futura de SQT y activa el plan mensual.',
-                de: 'Verwalte Test-Pi, prüfe deine zukünftige SQT-Reserve und aktiviere das Monatsabo.',
-                tr: 'Test-Pi yatırın, çekin, gelecekteki SQT bakiyenizi görün ve aylık aboneliği açın.',
+                en: `Deposit and withdraw ${piName} via Pi Network, inspect your future SQT token reserve, and unlock monthly Pro features.`,
+                ar: `أودِع واسحب ${piName} عبر شبكة Pi، وتابع رصيد توكن SQT المستقبلي (التعدين مغلق حاليًا)، واشترك في الباقة الشهرية لتفعيل المزايا المتقدمة.`,
+                fr: `Gérez vos ${piName} via Pi Network, consultez votre réserve SQT future et activez votre abonnement mensuel.`,
+                es: `Deposita y retira ${piName} vía Pi Network, revisa tu reserva futura de SQT y activa el plan mensual.`,
+                de: `Zahle ${piName} über Pi Network ein und aus, prüfe deine zukünftige SQT-Reserve und aktiviere das Monatsabo.`,
+                tr: `Pi Network üzerinden ${piName} yatırın/çekin, gelecekteki SQT bakiyenizi görün ve aylık aboneliği açın.`,
               })}
             </p>
           </div>
@@ -324,12 +330,12 @@ export function WalletPage() {
             <div className="space-y-1">
               <p className="text-xs font-mono-num uppercase tracking-wider text-[#FBBF24]">
                 {t({
-                  en: 'Test-Pi Wallet Balance',
-                  ar: 'رصيد محفظة Test-Pi',
-                  fr: 'Solde Portefeuille Test-Pi',
-                  es: 'Saldo Billetera Test-Pi',
-                  de: 'Test-Pi-Wallet-Guthaben',
-                  tr: 'Test-Pi Cüzdan Bakiyesi',
+                  en: `${piName} Wallet Balance`,
+                  ar: `رصيد محفظة ${piName}`,
+                  fr: `Solde Portefeuille ${piName}`,
+                  es: `Saldo Billetera ${piName}`,
+                  de: `${piName}-Wallet-Guthaben`,
+                  tr: `${piName} Cüzdan Bakiyesi`,
                 })}
               </p>
               <div className="flex items-baseline gap-2.5">
@@ -339,17 +345,26 @@ export function WalletPage() {
                     maximumFractionDigits: 4,
                   })}
                 </span>
-                <span className="font-mono-num text-lg font-bold text-[#FBBF24]">Test-π</span>
+                <span className="font-mono-num text-lg font-bold text-[#FBBF24]">{piUnit}</span>
               </div>
               <p className="text-xs text-[#9CA3AF] tabular-nums">
-                {t({
-                  en: 'Testnet Sandbox active · Deposits, entries & withdrawals sync to your account',
-                  ar: 'وضع Test-Pi Sandbox نشط · الإيداعات والإدخالات والسحوبات تُحفظ وتُزامن مع حسابك',
-                  fr: 'Mode Test-Pi Sandbox actif · Transactions synchronisées avec votre compte',
-                  es: 'Modo Test-Pi Sandbox activo · Movimientos sincronizados con tu cuenta',
-                  de: 'Test-Pi Sandbox aktiv · Transaktionen werden synchronisiert',
-                  tr: 'Test-Pi Sandbox etkin · İşlemler hesabınızla senkronize edilir',
-                })}
+                {isSandboxMode
+                  ? t({
+                      en: 'Testnet Sandbox active · Deposits, entries & withdrawals sync to your account',
+                      ar: 'وضع Test-Pi Sandbox نشط · الإيداعات والإدخالات والسحوبات تُحفظ وتُزامن مع حسابك',
+                      fr: 'Mode Test-Pi Sandbox actif · Transactions synchronisées avec votre compte',
+                      es: 'Modo Test-Pi Sandbox activo · Movimientos sincronizados con tu cuenta',
+                      de: 'Test-Pi Sandbox aktiv · Transaktionen werden synchronisiert',
+                      tr: 'Test-Pi Sandbox etkin · İşlemler hesabınızla senkronize edilir',
+                    })
+                  : t({
+                      en: 'Pi Mainnet Live · Verified Pi Payments & withdrawals sync to your account',
+                      ar: 'الشبكة الرئيسية Pi Mainnet نشطة · المدفوعات والسحوبات الحقيقية تُحفظ وتُزامن مع حسابك',
+                      fr: 'Pi Mainnet actif · Paiements et retraits Pi vérifiés synchronisés avec votre compte',
+                      es: 'Pi Mainnet activo · Pagos y retiros reales sincronizados con tu cuenta',
+                      de: 'Pi Mainnet aktiv · Verifizierte Pi-Zahlungen synchronisiert',
+                      tr: 'Pi Mainnet etkin · Doğrulanmış Pi ödemeleri hesabınızla senkronize edilir',
+                    })}
               </p>
             </div>
 
@@ -369,12 +384,12 @@ export function WalletPage() {
               className="block text-xs font-medium text-[#CBD5E1]"
             >
               {t({
-                en: 'Connected Pi Username / Testnet Wallet Address',
-                ar: 'عنوان محفظة Test-Pi أو حساب Pi لحفظه للسحب',
-                fr: 'Nom Pi ou adresse Testnet enregistrée',
-                es: 'Usuario Pi o dirección Testnet guardada',
-                de: 'Gespeicherte Pi-Adresse / Testnet-Wallet',
-                tr: 'Kayıtlı Pi Kullanıcı Adı / Testnet Cüzdan Adresi',
+                en: 'Connected Pi Username / Mainnet Wallet Address',
+                ar: 'عنوان محفظة Pi أو حساب Pi لحفظه للسحب',
+                fr: 'Nom Pi ou adresse wallet enregistrée',
+                es: 'Usuario Pi o dirección de billetera guardada',
+                de: 'Gespeicherte Pi-Adresse / Wallet',
+                tr: 'Kayıtlı Pi Kullanıcı Adı / Cüzdan Adresi',
               })}
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
@@ -517,52 +532,65 @@ export function WalletPage() {
             <div>
               <h2 className="font-display text-lg font-bold text-[#F3F4F6]">
                 {t({
-                  en: 'Test-Pi Transfers & Operations',
-                  ar: 'عمليات محفظة Test-Pi',
-                  fr: 'Opérations Test-Pi',
-                  es: 'Operaciones Test-Pi',
-                  de: 'Test-Pi-Transaktionen',
-                  tr: 'Test-Pi İşlemleri',
+                  en: `${piName} Transfers & Operations`,
+                  ar: `عمليات محفظة ${piName}`,
+                  fr: `Opérations ${piName}`,
+                  es: `Operaciones ${piName}`,
+                  de: `${piName}-Transaktionen`,
+                  tr: `${piName} İşlemleri`,
                 })}
               </h2>
               <p className="text-xs text-[#9CA3AF] mt-0.5">
-                {t({
-                  en: 'Enter Test-Pi directly, deposit via Pi Network, or withdraw to your Testnet wallet.',
-                  ar: 'اختر إدخال رصيد Test-Pi، أو الإيداع عبر شبكة Pi، أو السحب إلى عنوان محفظتك.',
-                  fr: 'Entrez des Test-Pi, déposez via Pi Network ou retirez vers votre portefeuille.',
-                  es: 'Ingresa Test-Pi, deposita vía Pi Network o retira a tu billetera Testnet.',
-                  de: 'Test-Pi direkt einbuchen, über Pi Network einzahlen oder auszahlen.',
-                  tr: 'Doğrudan Test-Pi girin, Pi Network ile yatırın veya çekim yapın.',
-                })}
+                {isSandboxMode
+                  ? t({
+                      en: 'Enter Test-Pi directly, deposit via Pi Network, or withdraw to your Testnet wallet.',
+                      ar: 'اختر إدخال رصيد Test-Pi، أو الإيداع عبر شبكة Pi، أو السحب إلى عنوان محفظتك.',
+                      fr: 'Entrez des Test-Pi, déposez via Pi Network ou retirez vers votre portefeuille.',
+                      es: 'Ingresa Test-Pi, deposita vía Pi Network o retira a tu billetera Testnet.',
+                      de: 'Test-Pi direkt einbuchen, über Pi Network einzahlen oder auszahlen.',
+                      tr: 'Doğrudan Test-Pi girin, Pi Network ile yatırın veya çekim yapın.',
+                    })
+                  : t({
+                      en: 'Deposit real Pi directly via Pi Network Payments or withdraw to your Pi wallet.',
+                      ar: 'أودِع Pi حقيقيًا مباشرة عبر مدفوعات شبكة Pi أو اسحب إلى عنوان محفظة Pi الخاصة بك.',
+                      fr: 'Déposez de vrais Pi via Pi Network Payments ou retirez vers votre portefeuille Pi.',
+                      es: 'Deposita Pi real vía Pi Network Payments o retira a tu billetera Pi.',
+                      de: 'Zahle echtes Pi direkt über Pi Network Payments ein oder zahle an deine Pi-Wallet aus.',
+                      tr: 'Pi Network Payments ile gerçek Pi yatırın veya Pi cüzdanınıza çekim yapın.',
+                    })}
               </p>
             </div>
           </div>
 
-          {/* 3-Tab Switcher */}
+          {/* Wallet Operation Tabs */}
           <div
             role="tablist"
-            aria-label="Test-Pi wallet operations"
-            className="grid grid-cols-3 gap-2 p-1 rounded-2xl border border-white/10 bg-[#070B18]"
+            aria-label="Pi wallet operations"
+            className={`grid ${isSandboxMode ? 'grid-cols-3' : 'grid-cols-2'} gap-2 p-1 rounded-2xl border border-white/10 bg-[#070B18]`}
           >
             {(
               [
+                ...(isSandboxMode
+                  ? [
+                      {
+                        id: 'entry' as const,
+                        label: t({
+                          en: 'Enter Test-Pi',
+                          ar: 'إدخال',
+                          fr: 'Entrer Test-Pi',
+                          es: 'Ingresar Test-Pi',
+                          de: 'Eingeben',
+                          tr: 'Test-Pi Gir',
+                        }),
+                        Icon: PlusCircle,
+                      },
+                    ]
+                  : []),
                 {
-                  id: 'entry',
+                  id: 'deposit' as const,
                   label: t({
-                    en: 'Enter Test-Pi',
-                    ar: 'إدخال',
-                    fr: 'Entrer Test-Pi',
-                    es: 'Ingresar Test-Pi',
-                    de: 'Eingeben',
-                    tr: 'Test-Pi Gir',
-                  }),
-                  Icon: PlusCircle,
-                },
-                {
-                  id: 'deposit',
-                  label: t({
-                    en: 'Deposit',
-                    ar: 'إيداع',
+                    en: isSandboxMode ? 'Deposit' : 'Deposit Pi',
+                    ar: isSandboxMode ? 'إيداع' : 'إيداع Pi',
                     fr: 'Dépôt',
                     es: 'Depósito',
                     de: 'Einzahlung',
@@ -571,10 +599,10 @@ export function WalletPage() {
                   Icon: ArrowDownLeft,
                 },
                 {
-                  id: 'withdraw',
+                  id: 'withdraw' as const,
                   label: t({
                     en: 'Withdraw',
-                    ar: 'سحب Test-Pi',
+                    ar: `سحب ${piName}`,
                     fr: 'Retrait',
                     es: 'Retirar',
                     de: 'Auszahlen',
@@ -582,7 +610,7 @@ export function WalletPage() {
                   }),
                   Icon: ArrowUpRight,
                 },
-              ] as const
+              ]
             ).map(({ id, label, Icon }) => {
               const selected = activeTab === id;
               return (
@@ -608,8 +636,8 @@ export function WalletPage() {
             })}
           </div>
 
-          {/* Tab 1: Direct Enter Test-Pi */}
-          {activeTab === 'entry' && (
+          {/* Tab 1: Direct Enter Test-Pi (Sandbox only) */}
+          {isSandboxMode && activeTab === 'entry' && (
             <form onSubmit={handleManualEntry} className="space-y-4">
               <div className="flex flex-wrap gap-2">
                 {[5, 10, 25, 50].map((preset) => (
@@ -703,26 +731,35 @@ export function WalletPage() {
           {activeTab === 'deposit' && (
             <form onSubmit={(e) => void handlePiSdkDeposit(e)} className="space-y-4">
               <div className="rounded-xl border border-[#F59E0B]/30 bg-[#F59E0B]/8 p-3.5 text-xs text-[#FDE68A] leading-relaxed">
-                {t({
-                  en: 'Executes a verified Test-Pi payment (sandbox: true) with server approval & completion, crediting your wallet immediately.',
-                  ar: 'ينفذ عملية إيداع حقيقية عبر بوابة Pi Payments (على وضع Test-Pi) مع موافقة السيرفر وإضافة الرصيد لمحفظتك فور التأكيد.',
-                  fr: 'Exécute un paiement Test-Pi vérifié par le serveur et crédite votre portefeuille.',
-                  es: 'Ejecuta un pago real Test-Pi verificado en el servidor y acredita tu saldo.',
-                  de: 'Führt eine serverseitig bestätigte Test-Pi-Zahlung aus und schreibt das Guthaben gut.',
-                  tr: 'Sunucu onaylı gerçek Test-Pi ödemesi gerçekleştirir ve bakiyenizi günceller.',
-                })}
+                {isSandboxMode
+                  ? t({
+                      en: 'Executes a verified Test-Pi payment (sandbox: true) with server approval & completion, crediting your wallet immediately.',
+                      ar: 'ينفذ عملية إيداع حقيقية عبر بوابة Pi Payments (على وضع Test-Pi) مع موافقة السيرفر وإضافة الرصيد لمحفظتك فور التأكيد.',
+                      fr: 'Exécute un paiement Test-Pi vérifié par le serveur et crédite votre portefeuille.',
+                      es: 'Ejecuta un pago real Test-Pi verificado en el servidor y acredita tu saldo.',
+                      de: 'Führt eine serverseitig bestätigte Test-Pi-Zahlung aus und schreibt das Guthaben gut.',
+                      tr: 'Sunucu onaylı gerçek Test-Pi ödemesi gerçekleştirir ve bakiyenizi günceller.',
+                    })
+                  : t({
+                      en: 'Executes a real Pi payment on Pi Mainnet (sandbox: false) with server approval & completion, crediting your wallet immediately.',
+                      ar: 'ينفذ عملية دفع وإيداع حقيقية بعملة Pi الأصلية على الشبكة الرئيسية (Mainnet) مع موافقة الخادم وإضافة الرصيد فور التأكيد.',
+                      fr: 'Exécute un paiement Pi réel sur Pi Mainnet avec approbation et finalisation serveur.',
+                      es: 'Ejecuta un pago real en Pi Mainnet con aprobación y confirmación del servidor.',
+                      de: 'Führt eine echte Pi-Zahlung im Pi Mainnet mit Serverbestätigung aus.',
+                      tr: 'Pi Mainnet üzerinde sunucu onaylı gerçek Pi ödemesi gerçekleştirir.',
+                    })}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
                   <label htmlFor="sq-deposit-amount" className="block text-xs font-medium text-[#CBD5E1]">
                     {t({
-                      en: 'Deposit Amount (Test-π)',
-                      ar: 'مبلغ الإيداع (Test-π)',
-                      fr: 'Montant du dépôt (Test-π)',
-                      es: 'Monto del depósito (Test-π)',
-                      de: 'Einzahlungsbetrag (Test-π)',
-                      tr: 'Yatırma Tutarı (Test-π)',
+                      en: `Deposit Amount (${piUnit})`,
+                      ar: `مبلغ الإيداع (${piUnit})`,
+                      fr: `Montant du dépôt (${piUnit})`,
+                      es: `Monto del depósito (${piUnit})`,
+                      de: `Einzahlungsbetrag (${piUnit})`,
+                      tr: `Yatırma Tutarı (${piUnit})`,
                     })}
                   </label>
                   <input
@@ -752,7 +789,7 @@ export function WalletPage() {
                     type="text"
                     value={depositNote}
                     onChange={(e) => setDepositNote(e.target.value)}
-                    placeholder="SkillQuest Test-Pi Deposit"
+                    placeholder={`SkillQuest ${piName} Deposit`}
                     className="w-full min-h-[44px] px-3.5 rounded-xl border border-white/15 bg-[#070B18] text-sm text-[#F3F4F6]"
                   />
                 </div>
@@ -797,12 +834,12 @@ export function WalletPage() {
                           tr: 'Pi Ödemesi İşleniyor…',
                         })
                       : t({
-                          en: `Deposit ${depositAmount || 0} Test-π`,
-                          ar: `إيداع ${depositAmount || 0} Test-π`,
-                          fr: `Déposer ${depositAmount || 0} Test-π`,
-                          es: `Depositar ${depositAmount || 0} Test-π`,
-                          de: `${depositAmount || 0} Test-π einzahlen`,
-                          tr: `${depositAmount || 0} Test-π Yatır`,
+                          en: `Deposit ${depositAmount || 0} ${piUnit}`,
+                          ar: `إيداع ${depositAmount || 0} ${piUnit}`,
+                          fr: `Déposer ${depositAmount || 0} ${piUnit}`,
+                          es: `Depositar ${depositAmount || 0} ${piUnit}`,
+                          de: `${depositAmount || 0} ${piUnit} einzahlen`,
+                          tr: `${depositAmount || 0} ${piUnit} Yatır`,
                         })}
                   </span>
                 </button>
@@ -810,18 +847,18 @@ export function WalletPage() {
             </form>
           )}
 
-          {/* Tab 3: Withdraw Test-Pi */}
+          {/* Tab 3: Withdraw Pi */}
           {activeTab === 'withdraw' && (
             <form onSubmit={(e) => void handleWithdrawSubmit(e)} className="space-y-4">
               <div className="space-y-1.5">
                 <label htmlFor="sq-withdraw-addr" className="block text-xs font-medium text-[#CBD5E1]">
                   {t({
-                    en: 'Recipient Pi Username or Testnet Wallet Address',
-                    ar: 'اسم مستخدم Pi أو عنوان محفظة Test-Pi المستلمة',
-                    fr: 'Destinataire (@utilisateur ou adresse Testnet)',
-                    es: 'Usuario Pi o dirección Testnet de destino',
-                    de: 'Empfänger (Pi-Name oder Testnet-Adresse)',
-                    tr: 'Alıcı Pi Kullanıcı Adı veya Testnet Adresi',
+                    en: 'Recipient Pi Username or Wallet Address',
+                    ar: 'اسم مستخدم Pi أو عنوان محفظة Pi المستلمة',
+                    fr: 'Destinataire (@utilisateur ou adresse wallet)',
+                    es: 'Usuario Pi o dirección de billetera de destino',
+                    de: 'Empfänger (Pi-Name oder Wallet-Adresse)',
+                    tr: 'Alıcı Pi Kullanıcı Adı veya Cüzdan Adresi',
                   })}
                 </label>
                 <input
@@ -841,12 +878,12 @@ export function WalletPage() {
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="sq-withdraw-amount" className="text-xs font-medium text-[#CBD5E1]">
                       {t({
-                        en: 'Amount to Withdraw (Test-π)',
-                        ar: 'مبلغ السحب (Test-π)',
-                        fr: 'Montant à retirer (Test-π)',
-                        es: 'Monto a retirar (Test-π)',
-                        de: 'Auszahlungsbetrag (Test-π)',
-                        tr: 'Çekim Tutarı (Test-π)',
+                        en: `Amount to Withdraw (${piUnit})`,
+                        ar: `مبلغ السحب (${piUnit})`,
+                        fr: `Montant à retirer (${piUnit})`,
+                        es: `Monto a retirar (${piUnit})`,
+                        de: `Auszahlungsbetrag (${piUnit})`,
+                        tr: `Çekim Tutarı (${piUnit})`,
                       })}
                     </label>
                     <button
@@ -885,7 +922,7 @@ export function WalletPage() {
                     type="text"
                     value={withdrawNote}
                     onChange={(e) => setWithdrawNote(e.target.value)}
-                    placeholder="Test-Pi payout"
+                    placeholder={`${piName} payout`}
                     className="w-full min-h-[44px] px-3.5 rounded-xl border border-white/15 bg-[#070B18] text-sm text-[#F3F4F6]"
                   />
                 </div>
@@ -908,12 +945,12 @@ export function WalletPage() {
                         tr: 'Çekim İşleniyor…',
                       })
                     : t({
-                        en: `Withdraw ${withdrawAmount || 0} Test-π`,
-                        ar: `سحب ${withdrawAmount || 0} Test-π`,
-                        fr: `Retirer ${withdrawAmount || 0} Test-π`,
-                        es: `Retirar ${withdrawAmount || 0} Test-π`,
-                        de: `${withdrawAmount || 0} Test-π auszahlen`,
-                        tr: `${withdrawAmount || 0} Test-π Çek`,
+                        en: `Withdraw ${withdrawAmount || 0} ${piUnit}`,
+                        ar: `سحب ${withdrawAmount || 0} ${piUnit}`,
+                        fr: `Retirer ${withdrawAmount || 0} ${piUnit}`,
+                        es: `Retirar ${withdrawAmount || 0} ${piUnit}`,
+                        de: `${withdrawAmount || 0} ${piUnit} auszahlen`,
+                        tr: `${withdrawAmount || 0} ${piUnit} Çek`,
                       })}
                 </span>
               </button>
@@ -921,18 +958,18 @@ export function WalletPage() {
           )}
         </section>
 
-        {/* Single Temporary Monthly Subscription Plan */}
+        {/* Single Monthly Subscription Plan */}
         <section className="xl:col-span-5 rounded-2xl border border-[#8B5CF6]/45 bg-gradient-to-b from-[#13173A] to-[#0A1024] p-5 sm:p-6 space-y-5">
           <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-4">
             <div className="space-y-1">
               <p className="text-xs font-mono-num font-bold text-[#B6F36A]">
                 {t({
-                  en: 'Single Monthly Plan · Test-Pi',
-                  ar: 'الباقة الشهرية الوحيدة حاليًا · Test-Pi',
-                  fr: 'Abonnement Mensuel Unique · Test-Pi',
-                  es: 'Plan Mensual Único · Test-Pi',
-                  de: 'Einzelnes Monatsabo · Test-Pi',
-                  tr: 'Tek Aylık Plan · Test-Pi',
+                  en: `Single Monthly Plan · ${piName}`,
+                  ar: `الباقة الشهرية الوحيدة حاليًا · ${piName}`,
+                  fr: `Abonnement Mensuel Unique · ${piName}`,
+                  es: `Plan Mensual Único · ${piName}`,
+                  de: `Einzelnes Monatsabo · ${piName}`,
+                  tr: `Tek Aylık Plan · ${piName}`,
                 })}
               </p>
               <h2 className="font-display text-xl font-extrabold text-[#F8FAFC] flex items-center gap-2">
@@ -948,7 +985,7 @@ export function WalletPage() {
 
             <div className="text-end shrink-0">
               <p className="font-display text-2xl font-extrabold text-[#FBBF24] tabular-nums">
-                {MONTHLY_SUBSCRIPTION_PRICE_PI} Test-π
+                {MONTHLY_SUBSCRIPTION_PRICE_PI} {piUnit}
               </p>
               <p className="text-[11px] text-[#9CA3AF]">
                 {t({
@@ -1079,7 +1116,7 @@ export function WalletPage() {
                     })}
               </span>
               <span dir="ltr" className="font-mono-num">
-                ({MONTHLY_SUBSCRIPTION_PRICE_PI} Test-π)
+                ({MONTHLY_SUBSCRIPTION_PRICE_PI} {piUnit})
               </span>
             </button>
 
@@ -1100,7 +1137,7 @@ export function WalletPage() {
                 })}
               </span>
               <span dir="ltr" className="font-mono-num">
-                ({MONTHLY_SUBSCRIPTION_PRICE_PI} Test-π)
+                ({MONTHLY_SUBSCRIPTION_PRICE_PI} {piUnit})
               </span>
             </button>
 
@@ -1129,7 +1166,7 @@ export function WalletPage() {
           <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-3">
             <h2 className="font-display text-lg font-bold text-[#F3F4F6]">
               {t({
-                en: 'Test-Pi Wallet History',
+                en: `${piName} Wallet History`,
                 ar: 'سجل عمليات المحفظة',
                 fr: 'Historique du portefeuille',
                 es: 'Historial de billetera',
@@ -1160,20 +1197,20 @@ export function WalletPage() {
               />
               <p className="text-xs sm:text-sm font-semibold text-[#F3F4F6]">
                 {t({
-                  en: 'No Test-Pi transactions yet',
-                  ar: 'لا توجد معاملات Test-Pi بعد',
-                  fr: 'Aucune transaction Test-Pi pour le moment',
-                  es: 'Aún no hay movimientos de Test-Pi',
-                  de: 'Noch keine Test-Pi-Transaktionen vorhanden',
-                  tr: 'Henüz Test-Pi işlemi bulunmuyor',
+                  en: `No ${piName} transactions yet`,
+                  ar: `لا توجد معاملات ${piName} بعد`,
+                  fr: `Aucune transaction ${piName} pour le moment`,
+                  es: `Aún no hay movimientos de ${piName}`,
+                  de: `Noch keine ${piName}-Transaktionen vorhanden`,
+                  tr: `Henüz ${piName} işlemi bulunmuyor`,
                 })}
               </p>
               <p className="text-xs text-[#9CA3AF] max-w-md">
                 {t({
-                  en: 'Enter Test-Pi, make a deposit, withdraw, or subscribe above to see your ledger.',
-                  ar: 'يمكنك إدخال رصيد أو الإيداع أو السحب أو تفعيل الاشتراك الشهري من الأعلى لتظهر هنا.',
-                  fr: 'Effectuez une entrée, un dépôt, un retrait ou un abonnement ci-dessus.',
-                  es: 'Ingresa Test-Pi, deposita, retira o suscríbete arriba para ver tu historial.',
+                  en: 'Make a Pi deposit, withdraw, or subscribe above to see your ledger.',
+                  ar: 'يمكنك الإيداع أو السحب أو تفعيل الاشتراك الشهري من الأعلى لتظهر هنا.',
+                  fr: 'Effectuez un dépôt, un retrait ou un abonnement ci-dessus.',
+                  es: 'Deposita, retira o suscríbete arriba para ver tu historial.',
                   de: 'Führe oben eine Einzahlung, Auszahlung oder ein Abo aus.',
                   tr: 'Geçmişi görmek için yukarıdan işlem yapın veya abone olun.',
                 })}
@@ -1204,7 +1241,7 @@ export function WalletPage() {
                       }`}
                     >
                       {isCredit ? '+' : '-'}
-                      {tx.amountPi} Test-π
+                      {tx.amountPi} {piUnit}
                     </span>
                   </div>
                 );

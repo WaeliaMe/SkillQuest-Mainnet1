@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { auth } from '../lib/firebase';
 import { translateTriOrMulti } from '../lib/languages';
 import {
@@ -27,6 +27,12 @@ export interface PiRewardedAdResult {
   reason?: string;
 }
 
+export interface PiInterstitialAdResult {
+  shown: boolean;
+  result?: string;
+  reason?: string;
+}
+
 export type PiBenefitType =
   | 'supporter_badge'
   | 'streak_shield'
@@ -42,17 +48,22 @@ export interface PiPaymentResult {
 }
 
 interface PiAdReadyResponse {
-  type: string;
+  type: 'interstitial' | 'rewarded' | string;
   ready: boolean;
 }
 
 interface PiRequestAdResponse {
-  type: string;
-  result: string;
+  type: 'interstitial' | 'rewarded' | string;
+  result:
+    | 'AD_LOADED'
+    | 'AD_FAILED_TO_LOAD'
+    | 'AD_NOT_AVAILABLE'
+    | 'ADS_NOT_SUPPORTED'
+    | string;
 }
 
 interface PiShowAdResponse {
-  type: string;
+  type: 'interstitial' | 'rewarded' | string;
   result:
     | 'AD_REWARDED'
     | 'AD_CLOSED'
@@ -119,7 +130,10 @@ interface PiAuthContextValue {
   piNotifications: PiNotificationItem[];
   signIn: () => Promise<PiUser | null>;
   signOut: () => Promise<void>;
-  showRewardedAd: (purpose?: 'repair' | 'mining' | 'wallet_bonus') => Promise<PiRewardedAdResult>;
+  showRewardedAd: (
+    purpose?: 'repair' | 'bonus_xp' | 'mining' | 'wallet_bonus'
+  ) => Promise<PiRewardedAdResult>;
+  showInterstitialAd: () => Promise<PiInterstitialAdResult>;
   startPiPayment: (options: {
     amount: number;
     memo: string;
@@ -153,27 +167,63 @@ function detectSandboxMode(): boolean {
       return true;
     }
   }
-  return import.meta.env.VITE_PI_SANDBOX !== 'false';
+  return false;
 }
 
 const PI_SANDBOX_ENABLED = detectSandboxMode();
 const PI_NOTIF_STORAGE_KEY = 'skillquest_pi_notifications_v1';
+const PI_USER_CACHE_KEY = 'skillquest_pi_verified_user_v1';
 const PI_OAUTH_STATE_KEY = 'sq_pi_oauth_state_v1';
 const PI_OAUTH_RETURN_KEY = 'sq_pi_oauth_return_v1';
-const PI_OAUTH_CLIENT_ID = (
-  import.meta.env.VITE_PI_OAUTH_CLIENT_ID || 'bA4pH6uV7NrotsZNBbT4FOeXgRAs5M_A5-EQkecF29o'
-).trim();
+const RETIRED_PI_OAUTH_CLIENT_ID = 'bA4pH6uV7NrotsZNBbT4FOeXgRAs5M_A5-EQkecF29o';
+const RAW_PI_OAUTH_CLIENT_ID = (import.meta.env.VITE_PI_OAUTH_CLIENT_ID || '').trim();
+const PI_OAUTH_CLIENT_ID =
+  RAW_PI_OAUTH_CLIENT_ID && RAW_PI_OAUTH_CLIENT_ID !== RETIRED_PI_OAUTH_CLIENT_ID
+    ? RAW_PI_OAUTH_CLIENT_ID
+    : '1aSEkPcVfFevlRcfJB1kVO-j2HhXwQGM946FzvoZF2k';
 let sdkInitialized = false;
 let sdkLoadPromise: Promise<PiSdk> | null = null;
+
+function readCachedPiUser(): PiUser | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(PI_USER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PiUser>;
+    if (typeof parsed.uid === 'string' && parsed.uid && typeof parsed.username === 'string' && parsed.username) {
+      return { uid: parsed.uid, username: parsed.username };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPiUser(user: PiUser | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (user) {
+      window.localStorage.setItem(PI_USER_CACHE_KEY, JSON.stringify(user));
+    } else {
+      window.localStorage.removeItem(PI_USER_CACHE_KEY);
+    }
+  } catch {
+    // Ignore storage issues
+  }
+}
 
 function isPiBrowserOrSandboxHost(): boolean {
   if (typeof window === 'undefined') return false;
   const ua = (navigator.userAgent || '').toLowerCase();
   const referrer = (document.referrer || '').toLowerCase();
+  const host = (window.location.hostname || '').toLowerCase();
   const loc = window.location as Location & { ancestorOrigins?: DOMStringList };
   const ancestors = loc.ancestorOrigins ? Array.from(loc.ancestorOrigins).join(' ').toLowerCase() : '';
   return (
     ua.includes('pibrowser') ||
+    ua.includes('pi browser') ||
+    ua.includes('minepi') ||
+    host.endsWith('.pinet.com') ||
     referrer.includes('minepi.com') ||
     referrer.includes('pinet.com') ||
     ancestors.includes('minepi.com') ||
@@ -307,13 +357,17 @@ function loadPiSdk(): Promise<PiSdk> {
 
 export function PiAuthProvider({ children }: { children: React.ReactNode }) {
   const { preferredLanguage, showToast, linkPiAccountHandle } = useSkillQuest();
-  const [user, setUser] = useState<PiUser | null>(null);
+  const [user, setUser] = useState<PiUser | null>(() => readCachedPiUser());
   const [busy, setBusy] = useState(false);
   const [adBusy, setAdBusy] = useState(false);
   const [paymentBusy, setPaymentBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [piApiConfigured, setPiApiConfigured] = useState<boolean>(false);
   const [nativeFeatures, setNativeFeatures] = useState<string[]>([]);
+  const sdkUserAuthedRef = useRef(false);
+  const sdkPaymentsAuthedRef = useRef(false);
+  const lastInterstitialAtRef = useRef(0);
+  const interstitialBusyRef = useRef(false);
   const [piSdkAvailable, setPiSdkAvailable] = useState<boolean>(
     () => typeof window !== 'undefined' && Boolean(window.Pi)
   );
@@ -475,7 +529,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
 
-      if (expectedState && returnedState !== expectedState) {
+      if (expectedState && returnedState && returnedState !== expectedState) {
         cleanUrl();
         const message = 'Pi Sign-In state mismatch. Please try signing in again.';
         if (active) {
@@ -491,6 +545,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         const verifiedUser = await verifyPiAccessToken(accessToken);
         if (!active) return true;
         setUser(verifiedUser);
+        writeCachedPiUser(verifiedUser);
         linkPiAccountHandle(verifiedUser.username);
         const title = translateTriOrMulti(preferredLanguage, {
           en: 'Connected with Pi Network',
@@ -544,7 +599,14 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         }
         if (active && payload.user?.uid && payload.user?.username) {
           setUser(payload.user);
+          writeCachedPiUser(payload.user);
           linkPiAccountHandle(payload.user.username);
+        } else if (active) {
+          const cached = readCachedPiUser();
+          if (cached) {
+            setUser(cached);
+            linkPiAccountHandle(cached.username);
+          }
         }
       } catch {
         // Ignore passive check errors
@@ -612,7 +674,8 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     setBusy(true);
     setError(null);
     try {
-      if (!isPiBrowserOrSandboxHost()) {
+      const inPiEnv = isPiBrowserOrSandboxHost() || nativeFeatures.length > 0;
+      if (!inPiEnv) {
         startOAuthImplicitSignIn();
         return null;
       }
@@ -621,17 +684,29 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       setPiSdkAvailable(true);
 
       let authRes;
+      let grantedPayments = false;
       try {
         authRes = await pi.authenticate(['username', 'payments'], handleIncompletePayment);
+        grantedPayments = true;
       } catch (scopeErr) {
         const scopeMsg =
           scopeErr instanceof Error ? scopeErr.message.toLowerCase() : String(scopeErr || '').toLowerCase();
         if (scopeMsg.includes('payment') || scopeMsg.includes('scope')) {
           authRes = await pi.authenticate(['username'], handleIncompletePayment);
+        } else if (
+          (scopeMsg.includes('pi browser') || scopeMsg.includes('outside') || scopeMsg.includes('timeout')) &&
+          typeof window !== 'undefined' &&
+          window.self === window.top
+        ) {
+          startOAuthImplicitSignIn();
+          return null;
         } else {
           throw scopeErr;
         }
       }
+
+      sdkUserAuthedRef.current = true;
+      sdkPaymentsAuthedRef.current = grantedPayments;
 
       const verifyRes = await fetch('/api/pi/verify', {
         method: 'POST',
@@ -658,6 +733,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         username: body.username,
       };
       setUser(verifiedUser);
+      writeCachedPiUser(verifiedUser);
       linkPiAccountHandle(verifiedUser.username);
 
       const title = translateTriOrMulti(preferredLanguage, {
@@ -697,6 +773,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
   }, [
     handleIncompletePayment,
     linkPiAccountHandle,
+    nativeFeatures.length,
     preferredLanguage,
     pushPiNotification,
     showToast,
@@ -716,6 +793,9 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore transient failure
     } finally {
+      sdkUserAuthedRef.current = false;
+      sdkPaymentsAuthedRef.current = false;
+      writeCachedPiUser(null);
       setUser(null);
       setError(null);
       setBusy(false);
@@ -723,25 +803,109 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [showToast]);
 
+  const checkAdNetworkSupport = useCallback(
+    async (pi: PiSdk): Promise<boolean> => {
+      if (nativeFeatures.length > 0) {
+        return nativeFeatures.includes('ad_network');
+      }
+      if (typeof pi.nativeFeaturesList === 'function') {
+        try {
+          const features = await pi.nativeFeaturesList();
+          if (Array.isArray(features) && features.length > 0) {
+            setNativeFeatures(features);
+            return features.includes('ad_network');
+          }
+        } catch {
+          // Outside Pi Browser native bridge
+        }
+      }
+      return isPiBrowserOrSandboxHost() && Boolean(pi.Ads && typeof pi.Ads.showAd === 'function');
+    },
+    [nativeFeatures]
+  );
+
+  const ensureSdkAuthenticatedForAds = useCallback(
+    async (pi: PiSdk): Promise<boolean> => {
+      if (sdkUserAuthedRef.current) return true;
+      try {
+        const authRes = await pi.authenticate(['username'], handleIncompletePayment);
+        sdkUserAuthedRef.current = true;
+        if (!user && authRes?.accessToken) {
+          const verifyRes = await fetch('/api/pi/verify', {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'SkillQuest',
+            },
+            body: JSON.stringify({ accessToken: authRes.accessToken }),
+          });
+          const body = (await verifyRes.json().catch(() => ({}))) as Partial<PiUser>;
+          if (verifyRes.ok && body.uid && body.username) {
+            const verifiedUser = { uid: body.uid, username: body.username };
+            setUser(verifiedUser);
+            writeCachedPiUser(verifiedUser);
+            linkPiAccountHandle(verifiedUser.username);
+          }
+        }
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [handleIncompletePayment, linkPiAccountHandle, user]
+  );
+
   const showRewardedAd = useCallback(
     async (
-      purpose: 'repair' | 'mining' | 'wallet_bonus' = 'repair'
+      purpose: 'repair' | 'bonus_xp' | 'mining' | 'wallet_bonus' = 'repair'
     ): Promise<PiRewardedAdResult> => {
       const isMining = purpose === 'mining';
       const isWalletBonus = purpose === 'wallet_bonus';
+      const isBonusXp = purpose === 'bonus_xp';
       setAdBusy(true);
       try {
         const pi = await loadPiSdk();
-        if (!pi.Ads || typeof pi.Ads.showAd !== 'function') {
+        if (!pi.Ads || typeof pi.Ads.showAd !== 'function' || (!isPiBrowserOrSandboxHost() && nativeFeatures.length === 0)) {
           return {
             rewarded: false,
             reason: translateTriOrMulti(preferredLanguage, {
-              en: 'Open SkillQuest inside Pi Browser to complete verification.',
-              ar: 'افتح التطبيق داخل متصفح Pi Browser لإتمام هذا الإجراء.',
-              fr: 'Ouvrez SkillQuest dans Pi Browser pour valider.',
-              es: 'Abre SkillQuest dentro de Pi Browser para validar.',
-              de: 'Öffne SkillQuest im Pi Browser, um fortzufahren.',
-              tr: 'Doğrulamayı tamamlamak için SkillQuest’i Pi Browser içinde açın.',
+              en: 'Open SkillQuest inside Pi Browser to watch Pi Rewarded Ads.',
+              ar: 'افتح التطبيق داخل متصفح Pi Browser لمشاهدة إعلانات Pi بمكافأة.',
+              fr: 'Ouvrez SkillQuest dans Pi Browser pour regarder les annonces Pi récompensées.',
+              es: 'Abre SkillQuest dentro de Pi Browser para ver anuncios con recompensa Pi.',
+              de: 'Öffne SkillQuest im Pi Browser, um Pi Rewarded Ads anzusehen.',
+              tr: 'Ödüllü Pi reklamları için SkillQuest’i Pi Browser içinde açın.',
+            }),
+          };
+        }
+
+        const adNetworkSupported = await checkAdNetworkSupport(pi);
+        if (!adNetworkSupported) {
+          return {
+            rewarded: false,
+            reason: translateTriOrMulti(preferredLanguage, {
+              en: 'Please update your Pi Browser app to support Pi Developer Ad Network.',
+              ar: 'يرجى تحديث متصفح Pi Browser ليدعم شبكة إعلانات Pi.',
+              fr: 'Veuillez mettre à jour Pi Browser pour activer Pi Ad Network.',
+              es: 'Actualiza Pi Browser para habilitar Pi Developer Ad Network.',
+              de: 'Bitte aktualisiere Pi Browser, um das Pi Ad Network zu nutzen.',
+              tr: 'Pi Reklam Ağı için lütfen Pi Browser uygulamanızı güncelleyin.',
+            }),
+          };
+        }
+
+        const authed = await ensureSdkAuthenticatedForAds(pi);
+        if (!authed) {
+          return {
+            rewarded: false,
+            reason: translateTriOrMulti(preferredLanguage, {
+              en: 'Sign in with Pi inside Pi Browser to verify rewarded ads.',
+              ar: 'سجّل الدخول بحساب Pi داخل Pi Browser للتحقق من مكافآت الإعلانات.',
+              fr: 'Connectez-vous avec Pi dans Pi Browser pour valider les annonces récompensées.',
+              es: 'Inicia sesión con Pi en Pi Browser para validar anuncios con recompensa.',
+              de: 'Melde dich im Pi Browser mit Pi an, um Rewarded Ads zu nutzen.',
+              tr: 'Ödüllü reklamları doğrulamak için Pi Browser içinde Pi ile giriş yapın.',
             }),
           };
         }
@@ -749,22 +913,71 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         const readyState = await pi.Ads.isAdReady('rewarded');
         if (!readyState.ready) {
           const reqRes = await pi.Ads.requestAd('rewarded');
+          if (reqRes.result === 'ADS_NOT_SUPPORTED') {
+            return {
+              rewarded: false,
+              reason: translateTriOrMulti(preferredLanguage, {
+                en: 'Please update your Pi Browser app to support Pi Ads.',
+                ar: 'يرجى تحديث متصفح Pi Browser لدعم إعلانات Pi.',
+                fr: 'Veuillez mettre à jour Pi Browser pour supporter Pi Ads.',
+                es: 'Actualiza Pi Browser para soportar Pi Ads.',
+                de: 'Bitte aktualisiere den Pi Browser für Pi Ads.',
+                tr: 'Pi Ads için Pi Browser uygulamasını güncelleyin.',
+              }),
+            };
+          }
           if (reqRes.result !== 'AD_LOADED') {
             return {
               rewarded: false,
               reason: translateTriOrMulti(preferredLanguage, {
-                en: 'Reward session is not available right now. Please try again shortly.',
-                ar: 'جلسة التحقق غير متاحة حالياً، حاول مرة أخرى بعد قليل.',
-                fr: 'Session temporairement indisponible, réessayez dans un instant.',
-                es: 'Sesión no disponible ahora mismo. Inténtalo en un momento.',
-                de: 'Sitzung derzeit nicht verfügbar. Bitte gleich erneut versuchen.',
-                tr: 'Şu anda uygun oturum yok. Lütfen biraz sonra tekrar deneyin.',
+                en: 'Pi Ad is not available right now. Please try again shortly.',
+                ar: 'إعلان Pi غير متاح حالياً، حاول مرة أخرى بعد قليل.',
+                fr: 'Annonce Pi temporairement indisponible, réessayez dans un instant.',
+                es: 'El anuncio de Pi no está disponible ahora mismo. Inténtalo en un momento.',
+                de: 'Pi-Anzeige derzeit nicht verfügbar. Bitte gleich erneut versuchen.',
+                tr: 'Pi reklamı şu anda uygun değil. Lütfen biraz sonra tekrar deneyin.',
               }),
             };
           }
         }
 
-        const showRes = await pi.Ads.showAd('rewarded');
+        let showRes = await pi.Ads.showAd('rewarded');
+        if (showRes.result === 'USER_UNAUTHENTICATED') {
+          sdkUserAuthedRef.current = false;
+          const reauthed = await ensureSdkAuthenticatedForAds(pi);
+          if (reauthed) {
+            showRes = await pi.Ads.showAd('rewarded');
+          }
+        }
+
+        if (showRes.result === 'ADS_NOT_SUPPORTED') {
+          return {
+            rewarded: false,
+            reason: translateTriOrMulti(preferredLanguage, {
+              en: 'Please update your Pi Browser app to support Pi Ads.',
+              ar: 'يرجى تحديث متصفح Pi Browser لدعم إعلانات Pi.',
+              fr: 'Veuillez mettre à jour Pi Browser pour supporter Pi Ads.',
+              es: 'Actualiza Pi Browser para soportar Pi Ads.',
+              de: 'Bitte aktualisiere den Pi Browser für Pi Ads.',
+              tr: 'Pi Ads için Pi Browser uygulamasını güncelleyin.',
+            }),
+          };
+        }
+
+        if (showRes.result === 'USER_UNAUTHENTICATED') {
+          return {
+            rewarded: false,
+            reason: translateTriOrMulti(preferredLanguage, {
+              en: 'Pi authentication is required before watching a rewarded ad.',
+              ar: 'يلزم تسجيل الدخول عبر Pi قبل مشاهدة إعلان بمكافأة.',
+              fr: 'L’authentification Pi est requise avant de voir une annonce récompensée.',
+              es: 'Se requiere autenticación Pi antes de ver un anuncio con recompensa.',
+              de: 'Vor einer Rewarded Ad ist eine Pi-Anmeldung erforderlich.',
+              tr: 'Ödüllü reklam izlemeden önce Pi kimlik doğrulaması gerekir.',
+            }),
+          };
+        }
+
         if (showRes.result !== 'AD_REWARDED') {
           return {
             rewarded: false,
@@ -772,112 +985,244 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
               showRes.result === 'AD_CLOSED'
                 ? isMining
                   ? translateTriOrMulti(preferredLanguage, {
-                      en: 'Complete the full session to claim your daily yield.',
-                      ar: 'يرجى إكمال الجلسة لاستلام المكافأة اليومية.',
-                      fr: 'Terminez la session complète pour réclamer la récompense.',
-                      es: 'Completa la sesión para reclamar tu recompensa diaria.',
-                      de: 'Schließe die Sitzung vollständig ab, um die Belohnung zu erhalten.',
-                      tr: 'Günlük ödülü almak için oturumu tamamlayın.',
+                      en: 'Watch the full ad to claim your daily yield.',
+                      ar: 'يرجى إكمال مشاهدة الإعلان لاستلام المكافأة اليومية.',
+                      fr: 'Regardez l’annonce jusqu’à la fin pour réclamer la récompense.',
+                      es: 'Mira el anuncio completo para reclamar tu recompensa.',
+                      de: 'Sieh dir die Anzeige vollständig an, um die Belohnung zu erhalten.',
+                      tr: 'Ödülü almak için reklamı sonuna kadar izleyin.',
                     })
-                  : translateTriOrMulti(preferredLanguage, {
-                      en: 'Complete the full session to repair the missed day.',
-                      ar: 'يرجى إكمال الجلسة لإصلاح اليوم الفائت.',
-                      fr: 'Terminez la session complète pour réparer le jour manqué.',
-                      es: 'Completa la sesión para reparar el día perdido.',
-                      de: 'Schließe die Sitzung ab, um den Tag zu retten.',
-                      tr: 'Kaçırılan günü onarmak için oturumu tamamlayın.',
-                    })
-                : `Session status: ${showRes.result}`,
+                  : isBonusXp
+                    ? translateTriOrMulti(preferredLanguage, {
+                        en: 'Watch the full Pi Ad to unlock your Bonus XP.',
+                        ar: 'شاهد إعلان Pi كاملاً للحصول على نقاط الخبرة الإضافية.',
+                        fr: 'Regardez l’annonce Pi en entier pour débloquer le bonus XP.',
+                        es: 'Mira el anuncio Pi completo para desbloquear tu XP extra.',
+                        de: 'Sieh dir die Pi-Anzeige vollständig an, um Bonus-XP zu erhalten.',
+                        tr: 'Bonus XP için Pi reklamını sonuna kadar izleyin.',
+                      })
+                    : translateTriOrMulti(preferredLanguage, {
+                        en: 'Watch the full Pi Ad to repair the missed day.',
+                        ar: 'يرجى إكمال مشاهدة الإعلان لإصلاح اليوم الفائت.',
+                        fr: 'Regardez l’annonce jusqu’à la fin pour réparer le jour manqué.',
+                        es: 'Mira el anuncio completo para reparar el día perdido.',
+                        de: 'Sieh dir die Anzeige bis zum Ende an, um den Tag zu retten.',
+                        tr: 'Kaçırılan günü onarmak için reklamı sonuna kadar izleyin.',
+                      })
+                : translateTriOrMulti(preferredLanguage, {
+                    en: `Pi Ad could not be completed (${showRes.result}).`,
+                    ar: `تعذر إكمال إعلان Pi (${showRes.result}).`,
+                    fr: `L’annonce Pi n’a pas pu être affichée (${showRes.result}).`,
+                    es: `No se pudo completar el anuncio Pi (${showRes.result}).`,
+                    de: `Pi-Anzeige konnte nicht abgeschlossen werden (${showRes.result}).`,
+                    tr: `Pi reklamı tamamlanamadı (${showRes.result}).`,
+                  }),
           };
         }
 
-        if (showRes.adId) {
-          await fetch('/api/pi/ads/verify', {
-            method: 'POST',
-            credentials: 'include',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Requested-With': 'SkillQuest',
-            },
-            body: JSON.stringify({ adId: showRes.adId }),
-          }).catch(() => {});
+        // Per Pi Developer Ad Network docs (ads.md): never grant rewards without
+        // server-side verification confirming mediator_ack_status === 'granted'.
+        if (!showRes.adId) {
+          return {
+            rewarded: false,
+            reason: translateTriOrMulti(preferredLanguage, {
+              en: 'Ad verification ID was missing. Ensure the app is approved in Pi Developer Ad Network.',
+              ar: 'معرّف التحقق (adId) غير متوفر. تأكد من تفعيل التطبيق في شبكة إعلانات Pi للمطورين.',
+              fr: 'Identifiant adId manquant. Vérifiez l’approbation dans Pi Developer Ad Network.',
+              es: 'Falta el adId de verificación. Verifica la aprobación en Pi Developer Ad Network.',
+              de: 'adId fehlt. Stelle sicher, dass die App im Pi Developer Ad Network freigegeben ist.',
+              tr: 'adId doğrulama kimliği eksik. Uygulamanın Pi Reklam Ağı onayını kontrol edin.',
+            }),
+          };
+        }
+
+        const verifyRes = await fetch('/api/pi/ads/verify', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SkillQuest',
+          },
+          body: JSON.stringify({ adId: showRes.adId }),
+        });
+        const verifyData = (await verifyRes.json().catch(() => ({}))) as {
+          verified?: boolean;
+          unconfigured?: boolean;
+          alreadyRedeemed?: boolean;
+          status?: string | null;
+          error?: string;
+        };
+
+        if (!verifyRes.ok || verifyData.verified !== true) {
+          return {
+            rewarded: false,
+            adId: showRes.adId,
+            reason: verifyData.unconfigured
+              ? translateTriOrMulti(preferredLanguage, {
+                  en: 'Server PI_API_KEY must be configured to verify Pi Ad rewards.',
+                  ar: 'يجب ضبط PI_API_KEY على الخادم للتحقق من مكافآت إعلانات Pi.',
+                  fr: 'La clé serveur PI_API_KEY doit être configurée pour valider les annonces Pi.',
+                  es: 'Se requiere configurar PI_API_KEY en el servidor para validar recompensas Pi Ads.',
+                  de: 'PI_API_KEY muss auf dem Server konfiguriert sein, um Pi Ads zu verifizieren.',
+                  tr: 'Pi reklam ödüllerini doğrulamak için sunucuda PI_API_KEY ayarlanmalıdır.',
+                })
+              : verifyData.error ||
+                translateTriOrMulti(preferredLanguage, {
+                  en: 'Pi Platform API did not confirm this ad reward yet.',
+                  ar: 'لم تؤكد منصة Pi مكافأة هذا الإعلان بعد.',
+                  fr: 'L’API Pi Platform n’a pas confirmé cette récompense.',
+                  es: 'La API de Pi Platform no confirmó esta recompensa.',
+                  de: 'Die Pi Platform API hat diese Anzeigenbelohnung nicht bestätigt.',
+                  tr: 'Pi Platform API bu reklam ödülünü henüz onaylamadı.',
+                }),
+          };
         }
 
         pushPiNotification(
           translateTriOrMulti(preferredLanguage, {
             en: isWalletBonus
               ? 'Wallet Bonus Credited'
-              : isMining
-                ? 'SQT Balance Credited'
-                : 'Streak Day Repaired',
+              : isBonusXp
+                ? 'Pi Ad Bonus XP Credited'
+                : isMining
+                  ? 'SQT Balance Credited'
+                  : 'Streak Day Repaired',
             ar: isWalletBonus
               ? 'تمت إضافة مكافأة المحفظة'
-              : isMining
-                ? 'تم تأكيد مكافأة SQT'
-                : 'تم إصلاح اليوم الفائت بنجاح',
+              : isBonusXp
+                ? 'تم تأكيد مكافأة إعلان Pi'
+                : isMining
+                  ? 'تم تأكيد مكافأة SQT'
+                  : 'تم إصلاح اليوم الفائت بنجاح',
             fr: isWalletBonus
               ? 'Bonus Portefeuille crédité'
-              : isMining
-                ? 'Solde SQT crédité'
-                : 'Jour de série réparé',
+              : isBonusXp
+                ? 'Bonus XP Pi Ad crédité'
+                : isMining
+                  ? 'Solde SQT crédité'
+                  : 'Jour de série réparé',
             es: isWalletBonus
               ? 'Bono de Billetera acreditado'
-              : isMining
-                ? 'Saldo SQT acreditado'
-                : 'Día de racha reparado',
+              : isBonusXp
+                ? 'Bono XP de Pi Ad acreditado'
+                : isMining
+                  ? 'Saldo SQT acreditado'
+                  : 'Día de racha reparado',
             de: isWalletBonus
               ? 'Wallet-Bonus gutgeschrieben'
-              : isMining
-                ? 'SQT-Guthaben bestätigt'
-                : 'Serientag wiederhergestellt',
+              : isBonusXp
+                ? 'Pi-Ad-Bonus-XP gutgeschrieben'
+                : isMining
+                  ? 'SQT-Guthaben bestätigt'
+                  : 'Serientag wiederhergestellt',
             tr: isWalletBonus
               ? 'Cüzdan Bonusu Eklendi'
-              : isMining
-                ? 'SQT Bakiyesi Onaylandı'
-                : 'Seri Günü Onarıldı',
+              : isBonusXp
+                ? 'Pi Reklam Bonus XP Eklendi'
+                : isMining
+                  ? 'SQT Bakiyesi Onaylandı'
+                  : 'Seri Günü Onarıldı',
           }),
           isWalletBonus
             ? translateTriOrMulti(preferredLanguage, {
-                en: 'Test-Pi bonus credited to your wallet.',
-                ar: 'تمت إضافة مكافأة Test-Pi إلى محفظتك.',
-                fr: 'Bonus Test-Pi crédité sur votre portefeuille.',
-                es: 'Bono Test-Pi acreditado en tu billetera.',
-                de: 'Test-Pi-Bonus gutgeschrieben.',
-                tr: 'Test-Pi bonusu cüzdanına eklendi.',
+                en: `${PI_SANDBOX_ENABLED ? 'Test-Pi' : 'Pi'} bonus credited to your wallet.`,
+                ar: `تمت إضافة مكافأة ${PI_SANDBOX_ENABLED ? 'Test-Pi' : 'Pi'} إلى محفظتك.`,
+                fr: `Bonus ${PI_SANDBOX_ENABLED ? 'Test-Pi' : 'Pi'} crédité sur votre portefeuille.`,
+                es: `Bono ${PI_SANDBOX_ENABLED ? 'Test-Pi' : 'Pi'} acreditado en tu billetera.`,
+                de: `${PI_SANDBOX_ENABLED ? 'Test-Pi' : 'Pi'}-Bonus gutgeschrieben.`,
+                tr: `${PI_SANDBOX_ENABLED ? 'Test-Pi' : 'Pi'} bonusu cüzdanına eklendi.`,
               })
-            : isMining
+            : isBonusXp
               ? translateTriOrMulti(preferredLanguage, {
-                  en: 'Your SQT balance has been updated.',
-                  ar: 'تم تحديث رصيد SQT في محفظتك.',
-                  fr: 'Votre solde SQT a été mis à jour.',
-                  es: 'Tu saldo SQT ha sido actualizado.',
-                  de: 'Dein SQT-Bestand wurde aktualisiert.',
-                  tr: 'SQT bakiyen güncellendi.',
+                  en: 'Verified Pi Rewarded Ad session (+XP boost).',
+                  ar: 'تم التحقق من مشاهدة إعلان Pi بنجاح وإضافة نقاط الخبرة.',
+                  fr: 'Annonce récompensée Pi vérifiée (+XP).',
+                  es: 'Anuncio con recompensa Pi verificado (+XP).',
+                  de: 'Pi Rewarded Ad bestätigt (+XP).',
+                  tr: 'Doğrulanmış Pi Ödüllü Reklam (+XP).',
                 })
-              : translateTriOrMulti(preferredLanguage, {
-                  en: 'Your streak day repair has been credited.',
-                  ar: 'تم إصلاح اليوم الفائت وإضافة مكافأة السلسلة.',
-                  fr: 'Votre jour de série manqué a été réparé.',
-                  es: 'Tu día de racha perdido ha sido reparado.',
-                  de: 'Dein verpasster Tag wurde wiederhergestellt.',
-                  tr: 'Kaçırılan seri günün başarıyla onarıldı.',
-                }),
-          isMining || isWalletBonus ? 'pi_reward' : 'streak'
+              : isMining
+                ? translateTriOrMulti(preferredLanguage, {
+                    en: 'Your SQT balance has been updated.',
+                    ar: 'تم تحديث رصيد SQT في محفظتك.',
+                    fr: 'Votre solde SQT a été mis à jour.',
+                    es: 'Tu saldo SQT ha sido actualizado.',
+                    de: 'Dein SQT-Bestand wurde aktualisiert.',
+                    tr: 'SQT bakiyen güncellendi.',
+                  })
+                : translateTriOrMulti(preferredLanguage, {
+                    en: 'Your streak day repair has been credited.',
+                    ar: 'تم إصلاح اليوم الفائت وإضافة مكافأة السلسلة.',
+                    fr: 'Votre jour de série manqué a été réparé.',
+                    es: 'Tu día de racha perdido ha sido reparado.',
+                    de: 'Dein verpasster Tag wurde wiederhergestellt.',
+                    tr: 'Kaçırılan seri günün başarıyla onarıldı.',
+                  }),
+          isMining || isWalletBonus || isBonusXp ? 'pi_reward' : 'streak'
         );
 
         return { rewarded: true, adId: showRes.adId };
+      } catch (err) {
+        return {
+          rewarded: false,
+          reason:
+            err instanceof Error
+              ? err.message
+              : 'Unable to verify reward session outside Pi Browser.',
+        };
+      } finally {
+        setAdBusy(false);
+      }
+    },
+    [
+      checkAdNetworkSupport,
+      ensureSdkAuthenticatedForAds,
+      nativeFeatures.length,
+      preferredLanguage,
+      pushPiNotification,
+    ]
+  );
+
+  const showInterstitialAd = useCallback(async (): Promise<PiInterstitialAdResult> => {
+    const now = Date.now();
+    if (interstitialBusyRef.current || now - lastInterstitialAtRef.current < 90_000) {
+      return { shown: false, result: 'COOLDOWN' };
+    }
+    interstitialBusyRef.current = true;
+    try {
+      const pi = await loadPiSdk();
+      if (!pi.Ads || typeof pi.Ads.showAd !== 'function' || (!isPiBrowserOrSandboxHost() && nativeFeatures.length === 0)) {
+        return { shown: false, result: 'ADS_NOT_SUPPORTED' };
+      }
+
+      const adNetworkSupported = await checkAdNetworkSupport(pi);
+      if (!adNetworkSupported) {
+        return { shown: false, result: 'ADS_NOT_SUPPORTED' };
+      }
+
+      const isAdReadyResponse = await pi.Ads.isAdReady('interstitial');
+      if (isAdReadyResponse.ready !== true) {
+        const requestAdResponse = await pi.Ads.requestAd('interstitial');
+        if (requestAdResponse.result !== 'AD_LOADED') {
+          return { shown: false, result: requestAdResponse.result };
+        }
+      }
+
+      const showAdResponse = await pi.Ads.showAd('interstitial');
+      if (showAdResponse.result === 'AD_CLOSED') {
+        lastInterstitialAtRef.current = Date.now();
+        return { shown: true, result: showAdResponse.result };
+      }
+      return { shown: false, result: showAdResponse.result };
     } catch (err) {
       return {
-        rewarded: false,
-        reason:
-          err instanceof Error
-            ? err.message
-            : 'Unable to verify reward session outside Pi Browser.',
+        shown: false,
+        reason: err instanceof Error ? err.message : 'Interstitial ad unavailable.',
       };
     } finally {
-      setAdBusy(false);
+      interstitialBusyRef.current = false;
     }
-  }, [preferredLanguage, pushPiNotification]);
+  }, [checkAdNetworkSupport, nativeFeatures.length]);
 
   const startPiPayment = useCallback(
     async ({
@@ -891,23 +1236,78 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     }): Promise<PiPaymentResult> => {
       setPaymentBusy(true);
       try {
-        const activeUser = user ?? (await signIn());
-        if (!activeUser) {
-          return { success: false, error: 'Sign in with Pi Network first.' };
-        }
         const pi = await loadPiSdk();
         if (typeof pi.createPayment !== 'function') {
           return {
             success: false,
             error: translateTriOrMulti(preferredLanguage, {
-              en: 'Pi Payments require Pi Browser or Pi Sandbox.',
-              ar: 'تتطلب مدفوعات Pi فتح التطبيق في Pi Browser.',
+              en: 'Pi Payments require Pi Browser.',
+              ar: 'تتطلب مدفوعات Pi فتح التطبيق داخل Pi Browser.',
               fr: 'Les paiements Pi nécessitent Pi Browser.',
               es: 'Los pagos Pi requieren Pi Browser.',
               de: 'Pi-Zahlungen erfordern den Pi Browser.',
               tr: 'Pi ödemeleri için Pi Browser gereklidir.',
             }),
           };
+        }
+
+        if (!isPiBrowserOrSandboxHost() && nativeFeatures.length === 0) {
+          return {
+            success: false,
+            error: translateTriOrMulti(preferredLanguage, {
+              en: 'Open SkillQuest inside Pi Browser to complete Pi Payments.',
+              ar: 'افتح التطبيق داخل متصفح Pi Browser لإتمام الدفع عبر Pi.',
+              fr: 'Ouvrez SkillQuest dans Pi Browser pour effectuer un paiement Pi.',
+              es: 'Abre SkillQuest en Pi Browser para completar el pago Pi.',
+              de: 'Öffne SkillQuest im Pi Browser, um die Pi-Zahlung abzuschließen.',
+              tr: 'Pi ödemesini tamamlamak için SkillQuest’i Pi Browser içinde açın.',
+            }),
+          };
+        }
+
+        let activeUser = user;
+        if (!sdkPaymentsAuthedRef.current || !activeUser) {
+          try {
+            const authRes = await pi.authenticate(['username', 'payments'], handleIncompletePayment);
+            sdkPaymentsAuthedRef.current = true;
+            if (!activeUser && authRes?.accessToken) {
+              const verifyRes = await fetch('/api/pi/verify', {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'SkillQuest',
+                },
+                body: JSON.stringify({ accessToken: authRes.accessToken }),
+              });
+              const body = (await verifyRes.json().catch(() => ({}))) as Partial<PiUser>;
+              if (verifyRes.ok && body.uid && body.username) {
+                activeUser = { uid: body.uid, username: body.username };
+                setUser(activeUser);
+                writeCachedPiUser(activeUser);
+                linkPiAccountHandle(activeUser.username);
+              }
+            }
+          } catch (authErr) {
+            return {
+              success: false,
+              error:
+                authErr instanceof Error
+                  ? authErr.message
+                  : translateTriOrMulti(preferredLanguage, {
+                      en: 'Open SkillQuest inside Pi Browser to authorize Pi payments.',
+                      ar: 'افتح التطبيق داخل Pi Browser للموافقة على الدفع عبر شبكة Pi.',
+                      fr: 'Ouvrez SkillQuest dans Pi Browser pour autoriser le paiement Pi.',
+                      es: 'Abre SkillQuest en Pi Browser para autorizar el pago Pi.',
+                      de: 'Öffne SkillQuest im Pi Browser, um die Pi-Zahlung zu autorisieren.',
+                      tr: 'Pi ödemesini onaylamak için SkillQuest’i Pi Browser içinde açın.',
+                    }),
+            };
+          }
+        }
+
+        if (!activeUser) {
+          return { success: false, error: 'Sign in with Pi Network first.' };
         }
 
         return await new Promise<PiPaymentResult>((resolve) => {
@@ -1021,15 +1421,20 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         setPaymentBusy(false);
       }
     },
-    [preferredLanguage, pushPiNotification, signIn, user]
+    [handleIncompletePayment, linkPiAccountHandle, nativeFeatures.length, preferredLanguage, pushPiNotification, user]
   );
 
-  const adsSupported = useMemo(
-    () =>
-      nativeFeatures.includes('ad_network') ||
-      (piSdkAvailable && typeof window !== 'undefined' && Boolean(window.Pi?.Ads)),
-    [nativeFeatures, piSdkAvailable]
-  );
+  const adsSupported = useMemo(() => {
+    if (nativeFeatures.length > 0) {
+      return nativeFeatures.includes('ad_network');
+    }
+    return (
+      piSdkAvailable &&
+      isPiBrowserOrSandboxHost() &&
+      typeof window !== 'undefined' &&
+      Boolean(window.Pi?.Ads)
+    );
+  }, [nativeFeatures, piSdkAvailable]);
 
   const value = useMemo<PiAuthContextValue>(
     () => ({
@@ -1047,6 +1452,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       signIn,
       signOut,
       showRewardedAd,
+      showInterstitialAd,
       startPiPayment,
       markPiNotificationsRead,
       pushPiNotification,
@@ -1065,6 +1471,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       signIn,
       signOut,
       showRewardedAd,
+      showInterstitialAd,
       startPiPayment,
       markPiNotificationsRead,
       pushPiNotification,

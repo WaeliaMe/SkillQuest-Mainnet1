@@ -27,7 +27,7 @@ interface CurriculumOnboardingModalProps {
 export function CurriculumOnboardingModal({ isOpen, onClose }: CurriculumOnboardingModalProps) {
   const { preferredLanguage, profile, selectCurriculumAndStart, showToast } = useSkillQuest();
   const { isAuthenticated, googleUser, signInWithGoogle } = useAuth();
-  const { user: piUser, busy: piBusy, signIn: piSignIn } = usePiUser();
+  const { user: piUser, busy: piBusy, error: piError, signIn: piSignIn } = usePiUser();
 
   const copy = getUiCopy(preferredLanguage);
   const localizedCategories = getLocalizedCategories(preferredLanguage);
@@ -57,14 +57,15 @@ export function CurriculumOnboardingModal({ isOpen, onClose }: CurriculumOnboard
     const verified = await piSignIn();
     if (!verified) {
       setAuthError(
-        translateTriOrMulti(preferredLanguage, {
-          en: 'Pi sign-in requires Pi Browser or Pi Sandbox. You can also sign in with Google below.',
-          ar: 'تسجيل Pi يتطلب متصفح Pi Browser أو Pi Sandbox. يمكنك أيضاً التسجيل باستخدام Google أدناه.',
-          fr: 'La connexion Pi nécessite Pi Browser. Vous pouvez aussi utiliser Google.',
-          es: 'El inicio con Pi requiere Pi Browser. También puedes usar Google.',
-          de: 'Pi-Anmeldung erfordert Pi Browser. Du kannst auch Google nutzen.',
-          tr: 'Pi girişi için Pi Browser gerekir. Aşağıdan Google ile de giriş yapabilirsin.',
-        })
+        piError ||
+          translateTriOrMulti(preferredLanguage, {
+            en: 'Pi sign-in requires Pi Browser or completing Pi OAuth in a direct browser tab. You can also sign in with Google below.',
+            ar: 'تسجيل Pi يتطلب متصفح Pi Browser أو إتمام تسجيل Pi OAuth في نافذة مباشرة. يمكنك أيضاً التسجيل باستخدام Google أدناه.',
+            fr: 'La connexion Pi nécessite Pi Browser ou Pi OAuth dans un onglet direct. Vous pouvez aussi utiliser Google.',
+            es: 'El inicio con Pi requiere Pi Browser o Pi OAuth en una pestaña directa. También puedes usar Google.',
+            de: 'Pi-Anmeldung erfordert Pi Browser oder Pi OAuth im direkten Tab. Du kannst auch Google nutzen.',
+            tr: 'Pi girişi için Pi Browser veya doğrudan sekmede Pi OAuth gerekir. Aşağıdan Google ile de giriş yapabilirsin.',
+          })
       );
     }
   };

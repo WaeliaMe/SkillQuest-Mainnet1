@@ -31,6 +31,7 @@ import {
   X,
 } from '@/src/components/ui/lucideIcons';
 import { useSkillQuest } from '../../context/SkillQuestContext';
+import { usePiUser } from '../../pi/PiAuth';
 import {
   aiTutorService,
   buildLessonCurriculumBoard,
@@ -240,6 +241,7 @@ export function LessonTheater({
     learningMemory,
     preferredLanguage,
     setPreferredLanguage,
+    isProSubscribed,
     applyTutorMemoryUpdate,
     completeLesson,
     saveLessonSessionProgress,
@@ -248,6 +250,7 @@ export function LessonTheater({
     openAiStudio,
     showToast,
   } = useSkillQuest();
+  const { adsSupported, showInterstitialAd } = usePiUser();
 
   const isAr = preferredLanguage === 'ar';
   const dir = isAr ? 'rtl' : 'ltr';
@@ -1409,7 +1412,7 @@ export function LessonTheater({
 
   const isNextUnlocked = isLessonCompleted || Boolean(evalResult?.passed);
 
-  const handleCompleteAndAdvance = () => {
+  const handleCompleteAndAdvance = async () => {
     if (!isNextUnlocked) {
       showToast(
         t({
@@ -1433,8 +1436,13 @@ export function LessonTheater({
       return;
     }
 
+    const nextCompletedCount = (profile.completedLessonIds?.length ?? 0) + (isLessonCompleted ? 0 : 1);
     setCycleStage('reflect');
     completeLesson(subSkill.id, lesson.id, lesson.xpReward, evalResult?.score);
+
+    if (!isLessonCompleted && !isProSubscribed && adsSupported && nextCompletedCount % 2 === 0) {
+      await showInterstitialAd().catch(() => {});
+    }
 
     if (nextLesson) {
       onSelectLesson(nextLesson.id);
@@ -2976,7 +2984,7 @@ export function LessonTheater({
               <div className="pt-3 border-t border-white/10 space-y-2">
                 <button
                   type="button"
-                  onClick={handleCompleteAndAdvance}
+                  onClick={() => void handleCompleteAndAdvance()}
                   className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl text-sm font-bold inline-flex items-center justify-center gap-2 transition-colors ${
                     isNextUnlocked
                       ? 'bg-[#B6F36A] hover:bg-[#a6e755] text-[#0B0F1E]'

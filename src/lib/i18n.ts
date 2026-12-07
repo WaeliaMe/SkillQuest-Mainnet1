@@ -227,7 +227,7 @@ const EN_COPY: UiCopy = {
     achievements: 'Achievements & Badges',
     levels: 'Level & Ranks',
     profile: 'User Profile',
-    wallet: 'Test-Pi Wallet & Subscription',
+    wallet: 'Pi Wallet & Subscription',
     'ai-studio': 'AI Learning Studio',
   },
   common: {
@@ -426,7 +426,7 @@ const AR_COPY: UiCopy = {
     achievements: 'الإنجازات والأوسمة',
     levels: 'المستويات والرتب',
     profile: 'الملف الشخصي',
-    wallet: 'محفظة Test-Pi والاشتراك الشهري',
+    wallet: 'محفظة Pi والاشتراك الشهري',
     'ai-studio': 'الاستوديو التعليمي الذكي',
   },
   common: {
@@ -625,7 +625,7 @@ const FR_COPY: UiCopy = {
     achievements: 'Succès & Badges',
     levels: 'Niveaux & Rangs',
     profile: 'Profil utilisateur',
-    wallet: 'Portefeuille Test-Pi & Abonnement',
+    wallet: 'Portefeuille Pi & Abonnement',
     'ai-studio': "Studio d'apprentissage IA",
   },
   common: {
@@ -824,7 +824,7 @@ const ES_COPY: UiCopy = {
     achievements: 'Logros e Insignias',
     levels: 'Niveles y Rangos',
     profile: 'Perfil',
-    wallet: 'Billetera Test-Pi y Suscripción',
+    wallet: 'Billetera Pi y Suscripción',
     'ai-studio': 'Estudio IA',
   },
   common: {
@@ -1023,7 +1023,7 @@ const DE_COPY: UiCopy = {
     achievements: 'Erfolge & Abzeichen',
     levels: 'Level & Ränge',
     profile: 'Profil',
-    wallet: 'Test-Pi-Wallet & Abo',
+    wallet: 'Pi-Wallet & Abo',
     'ai-studio': 'KI-Lernstudio',
   },
   common: {
@@ -1222,7 +1222,7 @@ const TR_COPY: UiCopy = {
     achievements: 'Başarılar',
     levels: 'Seviye & Rütbeler',
     profile: 'Kullanıcı Profili',
-    wallet: 'Test-Pi Cüzdan & Abonelik',
+    wallet: 'Pi Cüzdan & Abonelik',
     'ai-studio': 'YZ Öğrenme Stüdyosu',
   },
   common: {

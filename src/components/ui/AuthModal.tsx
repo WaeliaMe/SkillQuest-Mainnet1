@@ -72,7 +72,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthSucces
     updatePassword,
     clearPasswordRecovery,
   } = useAuth();
-  const { user: piUser, busy: piBusy, signIn: piSignIn } = usePiUser();
+  const { user: piUser, busy: piBusy, error: piError, signIn: piSignIn } = usePiUser();
   const { preferredLanguage, navigate, showToast, hasCompletedOnboarding, markOnboardingCompleted } =
     useSkillQuest();
 
@@ -153,6 +153,8 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthSucces
     if (verified) {
       markOnboardingCompleted();
       finishSuccess('dashboard');
+    } else if (piError) {
+      setErrorMessage(piError);
     }
   };
 

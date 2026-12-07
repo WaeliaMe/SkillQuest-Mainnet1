@@ -148,6 +148,8 @@ interface SkillQuestContextValue {
   claimDailyReward: () => void;
   claimDailyMining: (adId?: string) => void;
   repairMissedDay: (dayIndex: number, adId?: string) => void;
+  claimAdBonusXp: (adId: string) => void;
+  remainingDailyAdBonuses: number;
   claimSpecialReward: (threshold: number) => void;
   activeSubscription: MonthlySubscriptionState | null;
   isProSubscribed: boolean;
@@ -255,7 +257,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     () => profile.activeSubSkillId ?? SUB_SKILLS[4]?.id ?? SUB_SKILLS[0].id
   );
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
-  const [selectedWalletTab, setSelectedWalletTab] = useState<WalletTabOption>('entry');
+  const [selectedWalletTab, setSelectedWalletTab] = useState<WalletTabOption>('deposit');
   const [exploreCategoryFilter, setExploreCategoryFilter] = useState<SkillCategoryId | 'all'>('all');
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [levelUpEvent, setLevelUpEvent] = useState<LevelUpEvent | null>(null);
@@ -1378,6 +1380,111 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     ]
   );
 
+  const AD_BONUS_STORAGE_KEY = 'sq_pi_ad_bonus_claims_v1';
+  const MAX_DAILY_AD_BONUSES = 3;
+
+  const readAdBonusState = useCallback((): { date: string; count: number; adIds: string[] } => {
+    const today = getTodayKey();
+    if (typeof window === 'undefined') return { date: today, count: 0, adIds: [] };
+    try {
+      const raw = window.localStorage.getItem(AD_BONUS_STORAGE_KEY);
+      if (!raw) return { date: today, count: 0, adIds: [] };
+      const parsed = JSON.parse(raw) as { date?: string; count?: number; adIds?: string[] };
+      if (parsed.date !== today) return { date: today, count: 0, adIds: [] };
+      return {
+        date: today,
+        count: typeof parsed.count === 'number' ? Math.max(0, parsed.count) : 0,
+        adIds: Array.isArray(parsed.adIds) ? parsed.adIds.filter((x) => typeof x === 'string') : [],
+      };
+    } catch {
+      return { date: today, count: 0, adIds: [] };
+    }
+  }, []);
+
+  const [adBonusClaimsCount, setAdBonusClaimsCount] = useState<number>(
+    () => readAdBonusState().count
+  );
+  const remainingDailyAdBonuses = Math.max(0, MAX_DAILY_AD_BONUSES - adBonusClaimsCount);
+
+  const claimAdBonusXp = useCallback(
+    (adId: string) => {
+      if (!adId) return;
+      const state = readAdBonusState();
+      if (state.count >= MAX_DAILY_AD_BONUSES || state.adIds.includes(adId)) {
+        return;
+      }
+
+      const bonusXp = isProSubscribed ? 38 : 30;
+      const nextCount = state.count + 1;
+      const nextIds = [...state.adIds, adId].slice(-10);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            AD_BONUS_STORAGE_KEY,
+            JSON.stringify({ date: state.date, count: nextCount, adIds: nextIds })
+          );
+        } catch {
+          // Ignore storage error
+        }
+      }
+      setAdBonusClaimsCount(nextCount);
+
+      persistAndSetProfile((prev) => {
+        const draft: LearnerProfile = {
+          ...prev,
+          xp: prev.xp + bonusXp,
+          weeklyEarnedXp: prev.weeklyEarnedXp + bonusXp,
+        };
+        const ach = evaluateUnlockedAchievements(draft);
+        return {
+          ...draft,
+          xp: draft.xp + ach.bonusXp,
+          unlockedAchievementIds: ach.unlockedIds,
+        };
+      }, `Pi Rewarded Ad Bonus (+${bonusXp} XP)`);
+
+      playRewardChime();
+
+      if (googleUser?.uid && googleUser.emailVerified) {
+        void addNotificationToFirestore(googleUser.uid, {
+          title: `Pi Ad Bonus (+${bonusXp} XP)`,
+          body: `Verified Pi Rewarded Ad session (${adId.slice(0, 24)}).`,
+          category: 'pi_reward',
+          read: false,
+        }).catch(() => {});
+      }
+
+      showToast(
+        translateTriOrMulti(preferredLanguage, {
+          en: `+${bonusXp} Bonus XP Claimed!`,
+          ar: `تمت إضافة +${bonusXp} XP مكافأة الإعلان!`,
+          fr: `+${bonusXp} XP bonus crédités !`,
+          es: `¡+${bonusXp} XP extra acreditados!`,
+          de: `+${bonusXp} Bonus-XP gutgeschrieben!`,
+          tr: `+${bonusXp} Bonus XP Kazanıldı!`,
+        }),
+        translateTriOrMulti(preferredLanguage, {
+          en: 'Verified Pi Rewarded Ad boost added to your XP.',
+          ar: 'تم التحقق من إعلان Pi وإضافة نقاط الخبرة إلى رصيدك.',
+          fr: 'Bonus XP Pi Ad vérifié ajouté à votre progression.',
+          es: 'Bono XP de anuncio Pi verificado sumado a tu cuenta.',
+          de: 'Verifizierter Pi-Ad-Bonus zu deinen XP hinzugefügt.',
+          tr: 'Doğrulanmış Pi reklam bonusu XP puanına eklendi.',
+        }),
+        'success'
+      );
+    },
+    [
+      googleUser?.emailVerified,
+      googleUser?.uid,
+      isProSubscribed,
+      persistAndSetProfile,
+      preferredLanguage,
+      readAdBonusState,
+      showToast,
+    ]
+  );
+
   const claimSpecialReward = useCallback(
     (threshold: number) => {
       const milestone = SPECIAL_REWARD_MILESTONES.find((m) => m.threshold === threshold);
@@ -1594,12 +1701,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       }));
       showToast(
         translateTriOrMulti(preferredLanguage, {
-          en: 'Test-Pi wallet address saved',
-          ar: 'تم حفظ عنوان محفظة Test-Pi',
-          fr: 'Adresse Test-Pi enregistrée',
-          es: 'Dirección Test-Pi guardada',
-          de: 'Test-Pi-Adresse gespeichert',
-          tr: 'Test-Pi cüzdan adresi kaydedildi',
+          en: 'Pi wallet address saved',
+          ar: 'تم حفظ عنوان محفظة Pi',
+          fr: 'Adresse Pi enregistrée',
+          es: 'Dirección Pi guardada',
+          de: 'Pi-Adresse gespeichert',
+          tr: 'Pi cüzdan adresi kaydedildi',
         }),
         clean || undefined,
         'success'
@@ -1619,12 +1726,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) {
         showToast(
           translateTriOrMulti(preferredLanguage, {
-            en: 'Enter a valid Test-Pi amount',
-            ar: 'أدخل مبلغ Test-Pi صالحاً',
-            fr: 'Montant Test-Pi invalide',
-            es: 'Ingresa un monto Test-Pi válido',
-            de: 'Gültigen Test-Pi-Betrag eingeben',
-            tr: 'Geçerli bir Test-Pi tutarı girin',
+            en: 'Enter a valid Pi amount',
+            ar: 'أدخل مبلغ Pi صالحاً',
+            fr: 'Montant Pi invalide',
+            es: 'Ingresa un monto Pi válido',
+            de: 'Gültigen Pi-Betrag eingeben',
+            tr: 'Geçerli bir Pi tutarı girin',
           }),
           undefined,
           'warning'
@@ -1636,12 +1743,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       const defaultNote =
         method === 'pi_sdk'
           ? translateTriOrMulti(preferredLanguage, {
-              en: 'Test-Pi Deposit',
-              ar: 'إيداع Test-Pi',
-              fr: 'Dépôt Test-Pi',
-              es: 'Depósito Test-Pi',
-              de: 'Test-Pi-Einzahlung',
-              tr: 'Test-Pi Yatırma',
+              en: 'Pi Deposit',
+              ar: 'إيداع Pi',
+              fr: 'Dépôt Pi',
+              es: 'Depósito Pi',
+              de: 'Pi-Einzahlung',
+              tr: 'Pi Yatırma',
             })
           : translateTriOrMulti(preferredLanguage, {
               en: 'Direct Test-Pi Wallet Entry',
@@ -1672,7 +1779,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       playRewardChime();
       if (googleUser?.uid && googleUser.emailVerified) {
         void addNotificationToFirestore(googleUser.uid, {
-          title: `+${cleanAmount} Test-π Added`,
+          title: `+${cleanAmount} π Added`,
           body: tx.note,
           category: 'pi_reward',
           read: false,
@@ -1680,7 +1787,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       }
 
       showToast(
-        `+${cleanAmount} Test-π`,
+        `+${cleanAmount} π`,
         tx.note,
         'success'
       );
@@ -1714,12 +1821,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       if (cleanAddress.length < 3) {
         showToast(
           translateTriOrMulti(preferredLanguage, {
-            en: 'Enter your Pi username or Testnet wallet address',
-            ar: 'أدخل اسم مستخدم Pi أو عنوان محفظة Testnet',
-            fr: 'Entrez votre nom Pi ou adresse Testnet',
-            es: 'Ingresa tu usuario Pi o dirección Testnet',
-            de: 'Gib deinen Pi-Namen oder deine Testnet-Adresse ein',
-            tr: 'Pi kullanıcı adınızı veya Testnet adresinizi girin',
+            en: 'Enter your Pi username or wallet address',
+            ar: 'أدخل اسم مستخدم Pi أو عنوان المحفظة',
+            fr: 'Entrez votre nom Pi ou adresse wallet',
+            es: 'Ingresa tu usuario Pi o dirección de billetera',
+            de: 'Gib deinen Pi-Namen oder deine Wallet-Adresse ein',
+            tr: 'Pi kullanıcı adınızı veya cüzdan adresinizi girin',
           }),
           undefined,
           'warning'
@@ -1730,20 +1837,20 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       if (cleanAmount > currentBalance) {
         showToast(
           translateTriOrMulti(preferredLanguage, {
-            en: 'Insufficient Test-Pi balance',
-            ar: 'رصيد Test-Pi غير كافٍ للسحب',
-            fr: 'Solde Test-Pi insuffisant',
-            es: 'Saldo Test-Pi insuficiente',
-            de: 'Unzureichendes Test-Pi-Guthaben',
-            tr: 'Yetersiz Test-Pi bakiyesi',
+            en: 'Insufficient Pi balance',
+            ar: 'رصيد Pi غير كافٍ للسحب',
+            fr: 'Solde Pi insuffisant',
+            es: 'Saldo Pi insuficiente',
+            de: 'Unzureichendes Pi-Guthaben',
+            tr: 'Yetersiz Pi bakiyesi',
           }),
-          `${currentBalance} Test-π`,
+          `${currentBalance} π`,
           'warning'
         );
         return false;
       }
 
-      let receiptId = `tpi_wd_${Date.now()}`;
+      let receiptId = `pi_wd_${Date.now()}`;
       try {
         const res = await fetch('/api/pi/wallet/withdraw', {
           method: 'POST',
@@ -1766,12 +1873,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       }
 
       const defaultNote = translateTriOrMulti(preferredLanguage, {
-        en: `Test-Pi withdrawal to ${cleanAddress}`,
-        ar: `سحب Test-Pi إلى ${cleanAddress}`,
-        fr: `Retrait Test-Pi vers ${cleanAddress}`,
-        es: `Retiro Test-Pi a ${cleanAddress}`,
-        de: `Test-Pi-Auszahlung an ${cleanAddress}`,
-        tr: `${cleanAddress} adresine Test-Pi çekimi`,
+        en: `Pi withdrawal to ${cleanAddress}`,
+        ar: `سحب Pi إلى ${cleanAddress}`,
+        fr: `Retrait Pi vers ${cleanAddress}`,
+        es: `Retiro Pi a ${cleanAddress}`,
+        de: `Pi-Auszahlung an ${cleanAddress}`,
+        tr: `${cleanAddress} adresine Pi çekimi`,
       });
 
       const tx: WalletTransaction = {
@@ -1803,7 +1910,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       playRewardChime();
       if (googleUser?.uid && googleUser.emailVerified) {
         void addNotificationToFirestore(googleUser.uid, {
-          title: `-${cleanAmount} Test-π Withdrawn`,
+          title: `-${cleanAmount} π Withdrawn`,
           body: defaultNote,
           category: 'pi_reward',
           read: false,
@@ -1812,12 +1919,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
       showToast(
         translateTriOrMulti(preferredLanguage, {
-          en: `Withdrew ${cleanAmount} Test-π`,
-          ar: `تم سحب ${cleanAmount} Test-π بنجاح`,
-          fr: `Retrait de ${cleanAmount} Test-π effectué`,
-          es: `Retiro de ${cleanAmount} Test-π completado`,
-          de: `${cleanAmount} Test-π ausgezahlt`,
-          tr: `${cleanAmount} Test-π çekildi`,
+          en: `Withdrew ${cleanAmount} π`,
+          ar: `تم سحب ${cleanAmount} π بنجاح`,
+          fr: `Retrait de ${cleanAmount} π effectué`,
+          es: `Retiro de ${cleanAmount} π completado`,
+          de: `${cleanAmount} π ausgezahlt`,
+          tr: `${cleanAmount} π çekildi`,
         }),
         cleanAddress,
         'success'
@@ -1840,12 +1947,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       if (paymentMethod === 'test_pi_wallet' && (profile.testPiBalance ?? 0) < price) {
         showToast(
           translateTriOrMulti(preferredLanguage, {
-            en: `You need ${price} Test-π in your wallet to subscribe`,
-            ar: `تحتاج إلى ${price} Test-π في محفظتك لتفعيل الاشتراك`,
-            fr: `Solde requis : ${price} Test-π`,
-            es: `Necesitas ${price} Test-π en tu billetera`,
-            de: `Du benötigst ${price} Test-π im Wallet`,
-            tr: `Abonelik için cüzdanınızda ${price} Test-π gerekir`,
+            en: `You need ${price} π in your wallet to subscribe`,
+            ar: `تحتاج إلى ${price} π في محفظتك لتفعيل الاشتراك`,
+            fr: `Solde requis : ${price} π`,
+            es: `Necesitas ${price} π en tu billetera`,
+            de: `Du benötigst ${price} π im Wallet`,
+            tr: `Abonelik için cüzdanınızda ${price} π gerekir`,
           }),
           undefined,
           'warning'
@@ -1881,12 +1988,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
           amountPi: price,
           status: 'completed',
           note: translateTriOrMulti(preferredLanguage, {
-            en: 'SkillQuest Pro Monthly Subscription (30 days · Test-Pi)',
-            ar: 'الاشتراك الشهري SkillQuest Pro (30 يوماً · Test-Pi)',
-            fr: 'Abonnement Mensuel SkillQuest Pro (30 j · Test-Pi)',
-            es: 'Suscripción Mensual SkillQuest Pro (30 d · Test-Pi)',
-            de: 'SkillQuest Pro Monatsabo (30 Tage · Test-Pi)',
-            tr: 'SkillQuest Pro Aylık Abonelik (30 gün · Test-Pi)',
+            en: 'SkillQuest Pro Monthly Subscription (30 days · Pi)',
+            ar: 'الاشتراك الشهري SkillQuest Pro (30 يوماً · Pi)',
+            fr: 'Abonnement Mensuel SkillQuest Pro (30 j · Pi)',
+            es: 'Suscripción Mensual SkillQuest Pro (30 d · Pi)',
+            de: 'SkillQuest Pro Monatsabo (30 Tage · Pi)',
+            tr: 'SkillQuest Pro Aylık Abonelik (30 gün · Pi)',
           }),
           paymentId: paymentId?.slice(0, 128),
           createdAt: new Date(now).toISOString(),
@@ -1909,7 +2016,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       if (googleUser?.uid && googleUser.emailVerified) {
         void addNotificationToFirestore(googleUser.uid, {
           title: 'SkillQuest Pro Monthly Activated',
-          body: `Active for 30 days via ${paymentMethod === 'pi_sdk' ? 'Pi Network (Test-Pi)' : 'Test-Pi Wallet'}.`,
+          body: `Active for 30 days via ${paymentMethod === 'pi_sdk' ? 'Pi Network' : 'Pi Wallet'}.`,
           category: 'pi_reward',
           read: false,
         }).catch(() => {});
@@ -2023,6 +2130,8 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       claimDailyReward,
       claimDailyMining,
       repairMissedDay,
+      claimAdBonusXp,
+      remainingDailyAdBonuses,
       claimSpecialReward,
       activeSubscription,
       isProSubscribed,
@@ -2082,6 +2191,8 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       claimDailyReward,
       claimDailyMining,
       repairMissedDay,
+      claimAdBonusXp,
+      remainingDailyAdBonuses,
       claimSpecialReward,
       activeSubscription,
       isProSubscribed,

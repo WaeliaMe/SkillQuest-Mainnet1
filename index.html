@@ -44,7 +44,6 @@
                   .toLowerCase();
               }
             } catch (e) {}
-            var envSandbox = '%VITE_PI_SANDBOX%';
             var explicitTrue = search.indexOf('sandbox=true') !== -1;
             var explicitFalse = search.indexOf('sandbox=false') !== -1;
             var isSandbox = explicitTrue
@@ -53,8 +52,7 @@
                 ? false
                 : ref.indexOf('sandbox.minepi.com') !== -1 ||
                   ancestors.indexOf('sandbox.minepi.com') !== -1 ||
-                  host.indexOf('sandbox') !== -1 ||
-                  envSandbox !== 'false';
+                  host.indexOf('sandbox') !== -1;
             window.Pi.init({ version: '2.0', sandbox: isSandbox });
             window.__sqPiSdkInitialized = true;
           }

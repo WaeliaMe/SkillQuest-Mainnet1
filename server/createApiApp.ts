@@ -41,9 +41,8 @@ function getConfiguredPiApiKey(): string | null {
 }
 
 function isSandboxEnvEnabled(): boolean {
-  const viteVal = sanitizeEnvSecret(process.env.VITE_PI_SANDBOX || parsedLocalEnv.VITE_PI_SANDBOX);
   const piVal = sanitizeEnvSecret(process.env.PI_SANDBOX || parsedLocalEnv.PI_SANDBOX);
-  return viteVal !== 'false' && piVal !== 'false';
+  return piVal === 'true';
 }
 
 const SESSION_SECRET: Buffer = (() => {
@@ -824,22 +823,23 @@ export function createApiApp(): express.Express {
     const destination =
       typeof req.body?.destination === 'string' ? req.body.destination.trim().slice(0, 128) : '';
     if (!Number.isFinite(amountRaw) || amountRaw <= 0 || amountRaw > 100000) {
-      res.status(400).json({ error: 'Valid positive Test-Pi withdrawal amount is required.' });
+      res.status(400).json({ error: 'Valid positive Pi withdrawal amount is required.' });
       return;
     }
     if (!destination || destination.length < 3) {
-      res.status(400).json({ error: 'Valid Pi username or Testnet wallet address is required.' });
+      res.status(400).json({ error: 'Valid Pi username or wallet address is required.' });
       return;
     }
 
     const amountPi = Math.round(amountRaw * 10000) / 10000;
     const cookies = parseCookies(req.headers.cookie);
     const verified = verifyPiSessionCookie(cookies[PI_COOKIE_NAME]);
-    const receiptId = `tpi_wd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const sandbox = isSandboxEnvEnabled();
+    const receiptId = `${sandbox ? 'tpi' : 'pi'}_wd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 
     res.json({
       ok: true,
-      sandbox: true,
+      sandbox,
       receiptId,
       amountPi,
       destination,
@@ -1016,6 +1016,9 @@ export function createApiApp(): express.Express {
     }
   });
 
+  const MAX_REDEEMED_AD_CACHE = 2000;
+  const redeemedAdIds = new Set<string>();
+
   app.post('/api/pi/ads/verify', async (req: Request, res: Response) => {
     if (!isSameOriginOrClientHeader(req)) {
       res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
@@ -1028,15 +1031,30 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    if (redeemedAdIds.has(adId)) {
+      res.status(409).json({
+        verified: false,
+        alreadyRedeemed: true,
+        adId,
+        error: 'This rewarded ad session has already been redeemed.',
+      });
+      return;
+    }
+
     const piApiKey = getConfiguredPiApiKey();
     if (!piApiKey) {
-      res.json({ verified: false, unconfigured: true, adId });
+      res.json({
+        verified: false,
+        unconfigured: true,
+        adId,
+        error: 'Server PI_API_KEY is required to verify Pi Rewarded Ads.',
+      });
       return;
     }
 
     try {
       const piRes = await fetch(
-        `https://api.minepi.com/v2/ads/${encodeURIComponent(adId)}`,
+        `https://api.minepi.com/v2/ads_network/status/${encodeURIComponent(adId)}`,
         {
           method: 'GET',
           headers: {
@@ -1047,10 +1065,37 @@ export function createApiApp(): express.Express {
         }
       );
       const data = (await piRes.json().catch(() => ({}))) as {
-        mediator_ack_status?: string;
+        identifier?: string;
+        mediator_ack_status?: 'granted' | 'revoked' | 'failed' | null;
+        mediator_granted_at?: string | null;
+        mediator_revoked_at?: string | null;
+        error?: string;
       };
       const verified = piRes.ok && data?.mediator_ack_status === 'granted';
-      res.json({ verified, adId, status: data?.mediator_ack_status ?? null });
+      if (verified) {
+        if (redeemedAdIds.size >= MAX_REDEEMED_AD_CACHE) {
+          const oldest = redeemedAdIds.values().next().value;
+          if (typeof oldest === 'string') {
+            redeemedAdIds.delete(oldest);
+          }
+        }
+        redeemedAdIds.add(adId);
+      }
+      res.json({
+        verified,
+        adId,
+        status: data?.mediator_ack_status ?? null,
+        grantedAt: data?.mediator_granted_at ?? null,
+        ...(verified
+          ? {}
+          : {
+              error:
+                data?.error ||
+                (data?.mediator_ack_status
+                  ? `Ad reward status is "${data.mediator_ack_status}" instead of "granted".`
+                  : `Pi Ads verification failed (HTTP ${piRes.status}).`),
+            }),
+      });
     } catch {
       res.status(502).json({ verified: false, error: 'Unable to verify Pi Ad right now.' });
     }
