@@ -768,9 +768,10 @@ export function createApiApp(): express.Express {
   app.get('/validation-key.txt', (_req: Request, res: Response) => {
     const validationKey =
       sanitizeEnvSecret(process.env.PI_VALIDATION_KEY || parsedLocalEnv.PI_VALIDATION_KEY) ||
-      '1cf010c3447812f5e7795dcbfc9da79f712050a41b353aa265e9f62f6083d9276a5fed281c247b73f1d5e56c907bbe862ed088463dd8cb96fa5f1805fe626044';
+      'f0e7b64cb40f283a3e0f349c6ddd80e07fb6beeda336b80c5b70f5f4642d427dbf4c3fd08e1da8e972fb75b625ebcd5c1ad1db727ea2e8187b5e6e6b8786e8b1';
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Access-Control-Allow-Origin', '*');
     res.send(validationKey);
   });
 
