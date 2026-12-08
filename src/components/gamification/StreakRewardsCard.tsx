@@ -3,6 +3,7 @@ import { ArrowUpRight, Check, Gift, Sparkles, Wrench } from '@/src/components/ui
 import { useSkillQuest } from '../../context/SkillQuestContext';
 import { translateDay } from '../../lib/i18n';
 import { translateTriOrMulti } from '../../lib/languages';
+import { getXpMultiplierForSubscription } from '../../lib/subscriptions';
 import { WeeklyDayProgress } from '../../types/skillquest';
 import { AISTUDIO_ASSET_PATHS } from '../ui/AssetKitPrimitives';
 
@@ -11,7 +12,6 @@ interface StreakRewardsCardProps {
   weeklyDays: WeeklyDayProgress[];
   hasClaimedToday: boolean;
   onClaimDaily: () => void;
-  onToggleDay: (dayIndex: number) => void;
   onExpand?: () => void;
 }
 
@@ -20,10 +20,15 @@ export function StreakRewardsCard({
   weeklyDays,
   hasClaimedToday,
   onClaimDaily,
-  onToggleDay,
   onExpand,
 }: StreakRewardsCardProps) {
-  const { preferredLanguage, isProSubscribed, setDailyCheckInModalOpen } = useSkillQuest();
+  const {
+    preferredLanguage,
+    activeSubscription,
+    effectiveSubscriptionTier,
+    todayDateKey,
+    setDailyCheckInModalOpen,
+  } = useSkillQuest();
   const [justClaimed, setJustClaimed] = useState(false);
 
   const openExpanded = () => {
@@ -34,19 +39,20 @@ export function StreakRewardsCard({
     }
   };
 
-  const todayIndex = (() => {
-    const firstIncomplete = weeklyDays.findIndex((d) => !d.completed);
-    return firstIncomplete >= 0 ? firstIncomplete : weeklyDays.length - 1;
-  })();
-
-  const highestCompletedIdx = weeklyDays.reduce(
-    (acc, d, idx) => (d.completed ? idx : acc),
-    -1
-  );
-
-  const completedCount = weeklyDays.filter((d) => d.completed).length;
+  const completedCount = weeklyDays.filter(
+    (d) => d.completed || d.status === 'claimed' || d.status === 'repaired'
+  ).length;
   const baseRewardXp = streakDays >= 6 ? 75 : 35;
-  const dailyRewardXp = isProSubscribed ? Math.round(baseRewardXp * 1.25) : baseRewardXp;
+  const xpMultiplier = getXpMultiplierForSubscription(activeSubscription);
+  const dailyRewardXp = Math.round(baseRewardXp * xpMultiplier);
+  const tierLabel =
+    effectiveSubscriptionTier === 'pro'
+      ? 'PRO LIVE'
+      : effectiveSubscriptionTier === 'growth'
+        ? 'GROWTH'
+        : effectiveSubscriptionTier === 'starter'
+          ? 'STARTER'
+          : '';
 
   const handleClaim = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -113,7 +119,7 @@ export function StreakRewardsCard({
             </h2>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-num text-xs text-[#CBD5E1] tabular-nums mt-0.5">
               <span dir="ltr" className="font-bold text-[#B6F36A]">
-                +{dailyRewardXp} XP{isProSubscribed ? ' (PRO)' : ''}
+                +{dailyRewardXp} XP{tierLabel ? ` (${tierLabel})` : ''}
               </span>
               <span className="text-[#6B7280]" aria-hidden="true">·</span>
               <span>
@@ -198,40 +204,53 @@ export function StreakRewardsCard({
         </div>
       </div>
 
-      {/* Bottom Row: 7-Day Cadence Strip + Gold Laurel Streak Wreath */}
+      {/* Bottom Row: Calendar-Synced 7-Day Cadence Strip + Gold Laurel Streak Wreath */}
       <div className="relative z-10 flex flex-col md:flex-row items-stretch md:items-center gap-4 pt-1">
         <div className="flex-1 grid grid-cols-7 gap-1.5 sm:gap-2">
           {weeklyDays.map((d, idx) => {
-            const isMissed = !d.completed && (idx < highestCompletedIdx || idx < todayIndex);
-            const isCurrentTarget = idx === todayIndex && !d.completed && !isMissed;
+            const isCompleted = d.completed || d.status === 'claimed' || d.status === 'repaired';
+            const isMissed =
+              !isCompleted &&
+              (d.status === 'missed' || (Boolean(d.dateKey) && d.dateKey! < todayDateKey));
+            const isTodayTarget =
+              !isCompleted &&
+              !isMissed &&
+              (d.dateKey ? d.dateKey === todayDateKey : false);
+
             return (
               <button
-                key={d.day}
+                key={d.dateKey || d.day}
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (isMissed) {
-                    openExpanded();
+                  if (isTodayTarget) {
+                    onClaimDaily();
                   } else {
-                    onToggleDay(idx);
+                    openExpanded();
                   }
                 }}
-                title={isMissed ? `Repair ${d.day}` : `Toggle ${d.day}`}
+                title={
+                  isMissed
+                    ? `Repair ${d.day} via Pi Ad`
+                    : isTodayTarget
+                      ? `Claim Today (${d.day})`
+                      : d.dateKey || d.day
+                }
                 className={`rounded-xl py-2.5 px-1 border text-center transition-all flex flex-col items-center justify-between min-h-[78px] ${
-                  d.completed
+                  isCompleted
                     ? 'bg-[#0C1B22]/90 border-[#B6F36A]/40 text-[#F8FAFC]'
                     : isMissed
                       ? 'bg-[#211A0E]/90 border-amber-400/50 text-amber-200 hover:bg-amber-500/20'
-                      : isCurrentTarget
+                      : isTodayTarget
                         ? 'bg-gradient-to-b from-[#332277]/90 to-[#191342] border-[#A78BFA] text-[#F8FAFC] shadow-[0_0_18px_rgba(139,92,246,0.45)]'
-                        : 'bg-[#070B18]/85 border-white/10 text-[#6B7280] hover:border-white/25'
+                        : 'bg-[#070B18]/85 border-white/10 text-[#6B7280]'
                 }`}
               >
                 <p className="text-[11px] font-semibold truncate w-full">
                   {translateDay(d.day, preferredLanguage)}
                 </p>
                 <div className="my-1 flex items-center justify-center">
-                  {d.completed ? (
+                  {isCompleted ? (
                     <span className="w-6 h-6 rounded-full bg-[#22C55E] text-[#070B18] flex items-center justify-center shadow-[0_0_10px_rgba(34,197,94,0.45)]">
                       <Check className="w-3.5 h-3.5 stroke-[2.75]" />
                     </span>
@@ -239,7 +258,7 @@ export function StreakRewardsCard({
                     <span className="w-6 h-6 rounded-full bg-amber-400/20 border border-amber-300/55 flex items-center justify-center text-amber-300">
                       <Wrench className="w-3 h-3" />
                     </span>
-                  ) : isCurrentTarget ? (
+                  ) : isTodayTarget ? (
                     <span className="w-6 h-6 rounded-full bg-[#8B5CF6]/35 border border-[#C4B5FD]/70 flex items-center justify-center text-[#EDE9FE]">
                       <Sparkles className="w-3.5 h-3.5" />
                     </span>
@@ -251,21 +270,21 @@ export function StreakRewardsCard({
                 </div>
                 <p
                   className={`text-[10px] font-mono-num tabular-nums truncate w-full ${
-                    isCurrentTarget ? 'text-[#EDE9FE] font-bold' : 'opacity-85'
+                    isTodayTarget ? 'text-[#EDE9FE] font-bold' : 'opacity-85'
                   }`}
                 >
-                  {d.completed
+                  {isCompleted
                     ? `${d.minutes}${preferredLanguage === 'ar' ? 'د' : 'm'}`
                     : isMissed
                       ? translateTriOrMulti(preferredLanguage, {
                           en: 'Repair',
-                          ar: 'ترقيع',
+                          ar: 'تعويض',
                           fr: 'Réparer',
                           es: 'Reparar',
                           de: 'Retten',
                           tr: 'Onar',
                         })
-                      : isCurrentTarget
+                      : isTodayTarget
                         ? translateTriOrMulti(preferredLanguage, {
                             en: 'Today',
                             ar: 'اليوم',
@@ -299,14 +318,12 @@ export function StreakRewardsCard({
                   <stop offset="100%" stopColor="#B45309" />
                 </linearGradient>
               </defs>
-              {/* Left Laurel Branch */}
               <path d="M36 74C18 64 11 45 18 22" stroke="url(#sq-wreath-gold)" strokeWidth="2.5" strokeLinecap="round" />
               <ellipse cx="16" cy="27" rx="5" ry="2.6" transform="rotate(-25 16 27)" fill="url(#sq-wreath-gold)" />
               <ellipse cx="14" cy="39" rx="5.5" ry="2.7" transform="rotate(-10 14 39)" fill="url(#sq-wreath-gold)" />
               <ellipse cx="17" cy="51" rx="5.5" ry="2.7" transform="rotate(14 17 51)" fill="url(#sq-wreath-gold)" />
               <ellipse cx="24" cy="62" rx="5.5" ry="2.7" transform="rotate(34 24 62)" fill="url(#sq-wreath-gold)" />
               <ellipse cx="34" cy="70" rx="5" ry="2.5" transform="rotate(48 34 70)" fill="url(#sq-wreath-gold)" />
-              {/* Right Laurel Branch */}
               <path d="M74 74C92 64 99 45 92 22" stroke="url(#sq-wreath-gold)" strokeWidth="2.5" strokeLinecap="round" />
               <ellipse cx="94" cy="27" rx="5" ry="2.6" transform="rotate(25 94 27)" fill="url(#sq-wreath-gold)" />
               <ellipse cx="96" cy="39" rx="5.5" ry="2.7" transform="rotate(10 96 39)" fill="url(#sq-wreath-gold)" />

@@ -135,6 +135,19 @@ export interface TutorEvaluationResponse {
   recommendedNextLessonId?: string;
 }
 
+export interface TutorAssistantChatRequest {
+  message: string;
+  language?: LearningLanguage;
+  history?: TutorHistoryTurn[];
+  contextSummary?: string;
+}
+
+export interface TutorAssistantChatResponse {
+  reply: string;
+  suggestedPrompts: string[];
+  model: string;
+}
+
 export interface AiTutorServiceAdapter {
   readonly endpointBase: string;
   buildContextSnapshot: (args: {
@@ -148,6 +161,9 @@ export interface AiTutorServiceAdapter {
   }) => TutorContextSnapshot;
   checkStatus: () => Promise<TutorStatusInfo>;
   requestStudioGuidance: (request: TutorStudioRequest) => Promise<TutorStudioResponse>;
+  sendAssistantChat: (
+    request: TutorAssistantChatRequest
+  ) => Promise<TutorAssistantChatResponse>;
   evaluateSubmission: (
     request: TutorSubmissionEvaluationRequest
   ) => Promise<LessonEvaluationResult>;
@@ -1296,9 +1312,41 @@ export const aiTutorService: AiTutorServiceAdapter = {
     };
   },
 
+  async sendAssistantChat(
+    request: TutorAssistantChatRequest
+  ): Promise<TutorAssistantChatResponse> {
+    const res = await fetch('/api/tutor/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-Requested-With': 'SkillQuest',
+      },
+      body: JSON.stringify(request),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      const errorMsg =
+        typeof data.error === 'string'
+          ? data.error
+          : 'Unable to reach AI Assistant backend right now.';
+      const errorCode = typeof data.code === 'string' ? data.code : 'UPSTREAM_ERROR';
+      throw new TutorApiError(errorMsg, errorCode, res.status);
+    }
+
+    return {
+      reply: typeof data.reply === 'string' ? data.reply : '',
+      suggestedPrompts: Array.isArray(data.suggestedPrompts)
+        ? data.suggestedPrompts.filter((p): p is string => typeof p === 'string').slice(0, 3)
+        : [],
+      model: typeof data.model === 'string' ? data.model : 'gemini-4-hydrogen',
+    };
+  },
+
   async requestSpeechAudio(
     text: string,
-    voiceName: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr' = 'Charon',
+    voiceName: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr' = 'Zephyr',
     language: LearningLanguage = 'en',
     voiceTier: 'lite' | 'studio' = 'lite'
   ) {

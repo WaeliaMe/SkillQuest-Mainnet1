@@ -4,6 +4,7 @@ import {
   ACHIEVEMENTS,
   calculateLevelInfo,
   computeAssessmentRecommendation,
+  getInitialProfile,
   getLocalizedAchievement,
   getLocalizedLearningPath,
   getLocalizedQuest,
@@ -19,6 +20,15 @@ import {
   SUB_SKILLS,
 } from '../data/taxonomy';
 import { normalizeLearningLanguage, translateTriOrMulti } from '../lib/languages';
+import {
+  canUseLiveVoiceTutor,
+  getEffectiveSubscriptionTier,
+  getMiningBoostPercentForSubscription,
+  getSubscriptionPlan,
+  getXpMultiplierForSubscription,
+  isLessonUnlocked,
+  isSubSkillUnlocked,
+} from '../lib/subscriptions';
 import { deriveLearningMemorySummary } from '../services/aiTutorService';
 import {
   addNotificationToFirestore,
@@ -34,7 +44,7 @@ import {
   playRewardChime,
   playStreakRepairSound,
 } from '../services/gameSoundEffects';
-import { storageRepository } from '../services/storageRepository';
+import { normalizeStoredProfile, storageRepository } from '../services/storageRepository';
 import {
   AiStudioLaunchIntent,
   AssessmentAnswers,
@@ -47,18 +57,22 @@ import {
   PortfolioProject,
   QuestSubmissionInput,
   SkillCategoryId,
+  SubscriptionTierId,
   TokenTransaction,
   ViewRoute,
   WalletTransaction,
+  WeeklyDayProgress,
 } from '../types/skillquest';
 
-export const MONTHLY_SUBSCRIPTION_PRICE_PI = 5;
+export const MINING_CYCLE_MS = 24 * 60 * 60 * 1000;
+const PI_SESSION_STORAGE_KEY = 'sq_pi_session_token_v1';
 
 export interface MiningYieldBreakdown {
   base: number;
   levelBonus: number;
   streakBonus: number;
   lessonsBonus: number;
+  tierBonus: number;
   total: number;
 }
 
@@ -69,7 +83,7 @@ export interface ToastMessage {
   tone: 'success' | 'info' | 'warning';
 }
 
-export type WalletTabOption = 'entry' | 'deposit' | 'withdraw';
+export type WalletTabOption = 'deposit' | 'withdraw';
 
 interface NavigateOptions {
   questId?: string;
@@ -77,6 +91,12 @@ interface NavigateOptions {
   subSkillId?: string;
   lessonId?: string;
   walletTab?: WalletTabOption;
+}
+
+interface PiCloudSession {
+  uid: string;
+  username: string;
+  sessionToken?: string | null;
 }
 
 interface SkillQuestContextValue {
@@ -91,8 +111,12 @@ interface SkillQuestContextValue {
   levelInfo: ReturnType<typeof calculateLevelInfo>;
   toast: ToastMessage | null;
   levelUpEvent: LevelUpEvent | null;
+  todayDateKey: string;
   hasClaimedDailyToday: boolean;
   hasMinedToday: boolean;
+  isMiningActive: boolean;
+  isMiningReadyToClaim: boolean;
+  miningTimeRemainingMs: number;
   miningYieldBreakdown: MiningYieldBreakdown;
   learningMemory: LearningMemoryState;
   aiStudioLaunchIntent: AiStudioLaunchIntent | null;
@@ -121,7 +145,6 @@ interface SkillQuestContextValue {
   hasCompletedOnboarding: boolean;
   markOnboardingCompleted: () => void;
   setExploreCategoryFilter: (cat: SkillCategoryId | 'all') => void;
-  resetCurrentProfile: () => void;
   enrollInPath: (pathId: string) => void;
   selectCurriculumAndStart: (categoryId: SkillCategoryId) => void;
   completeLesson: (
@@ -141,29 +164,50 @@ interface SkillQuestContextValue {
     score: number
   ) => void;
   linkPiAccountHandle: (piUsername: string) => void;
+  hydratePiCloudAccount: (
+    piUser: { uid: string; username: string },
+    sessionToken?: string | null
+  ) => Promise<void>;
+  clearPiCloudAccount: () => void;
   toggleQuestRequirement: (questId: string, reqId: string) => void;
   submitQuestProject: (questId: string, input: QuestSubmissionInput) => Promise<PortfolioProject>;
   completeAssessment: (answers: AssessmentAnswers) => AssessmentResult;
-  toggleWeeklyDay: (dayIndex: number) => void;
   claimDailyReward: () => void;
+  startMiningSession: () => void;
   claimDailyMining: (adId?: string) => void;
   repairMissedDay: (dayIndex: number, adId?: string) => void;
   claimAdBonusXp: (adId: string) => void;
   remainingDailyAdBonuses: number;
   claimSpecialReward: (threshold: number) => void;
   activeSubscription: MonthlySubscriptionState | null;
+  effectiveSubscriptionTier: SubscriptionTierId;
+  isSubscribed: boolean;
   isProSubscribed: boolean;
+  canAccessLiveVoice: boolean;
+  starterSubSkillId: string;
+  isSubSkillAccessible: (subSkillId: string, categoryId?: string) => boolean;
+  isLessonAccessible: (
+    subSkillId: string,
+    categoryId: string | undefined,
+    lessonOrder: number
+  ) => boolean;
   savePiWalletAddress: (address: string) => void;
   depositTestPi: (
     amount: number,
-    method: 'pi_sdk' | 'manual_entry',
+    method: 'pi_sdk',
     note?: string,
     paymentId?: string,
     txid?: string
   ) => boolean;
-  withdrawTestPi: (amount: number, recipientAddress: string, note?: string) => Promise<boolean>;
-  activateMonthlySubscription: (
-    paymentMethod: 'pi_sdk' | 'test_pi_wallet',
+  withdrawTestPi: (
+    amount: number,
+    recipientAddress?: string,
+    note?: string,
+    sessionToken?: string | null
+  ) => Promise<boolean>;
+  activateSubscriptionTier: (
+    tierId: Exclude<SubscriptionTierId, 'free'>,
+    paymentMethod: 'pi_sdk' | 'pi_wallet',
     paymentId?: string
   ) => boolean;
   cancelMonthlySubscription: () => void;
@@ -173,6 +217,228 @@ interface SkillQuestContextValue {
 }
 
 const SkillQuestContext = createContext<SkillQuestContextValue | null>(null);
+
+function round4(val: number): number {
+  return Math.max(0, Math.round(val * 10000) / 10000);
+}
+
+function getLocalDateKey(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+const WEEK_DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] as const;
+
+function getCurrentWeekDateKeys(reference: Date = new Date()): string[] {
+  const d = new Date(reference.getFullYear(), reference.getMonth(), reference.getDate());
+  const jsDay = d.getDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+  const diffToMonday = jsDay === 0 ? -6 : 1 - jsDay;
+  const monday = new Date(d);
+  monday.setDate(d.getDate() + diffToMonday);
+
+  return WEEK_DAY_LABELS.map((_, idx) => {
+    const slotDate = new Date(monday);
+    slotDate.setDate(monday.getDate() + idx);
+    return getLocalDateKey(slotDate);
+  });
+}
+
+function reconcileWeeklyCalendar(
+  weeklyDays: WeeklyDayProgress[] | undefined,
+  lastDailyClaimDate?: string
+): WeeklyDayProgress[] {
+  const todayKey = getLocalDateKey();
+  const weekKeys = getCurrentWeekDateKeys();
+  const existingList = Array.isArray(weeklyDays) ? weeklyDays : [];
+
+  return WEEK_DAY_LABELS.map((label, idx) => {
+    const dateKey = weekKeys[idx];
+    const matchedByDate = existingList.find((d) => d?.dateKey === dateKey);
+    let completed = false;
+    let minutes = 0;
+    let prevStatus: WeeklyDayProgress['status'] | undefined;
+
+    if (matchedByDate) {
+      completed = Boolean(matchedByDate.completed);
+      minutes = typeof matchedByDate.minutes === 'number' ? matchedByDate.minutes : 0;
+      prevStatus = matchedByDate.status;
+    } else if (lastDailyClaimDate === dateKey) {
+      completed = true;
+      minutes = 30;
+      prevStatus = 'claimed';
+    }
+
+    let status: WeeklyDayProgress['status'];
+    if (completed) {
+      status = prevStatus === 'repaired' ? 'repaired' : 'claimed';
+    } else if (dateKey < todayKey) {
+      status = 'missed';
+    } else {
+      status = 'upcoming';
+    }
+
+    return {
+      day: label,
+      dateKey,
+      status,
+      minutes: completed ? Math.max(25, minutes || 30) : 0,
+      completed,
+    };
+  });
+}
+
+function isDefaultNameOrHandle(profile: LearnerProfile): boolean {
+  const name = profile.displayName?.trim() || '';
+  const handle = profile.handle?.trim() || '';
+  return (
+    !name ||
+    name === 'SkillQuest Learner' ||
+    !handle ||
+    handle === 'learner'
+  );
+}
+
+function mergeProfilesPreferProgress(
+  localProfile: LearnerProfile,
+  cloudProfile: LearnerProfile
+): LearnerProfile {
+  const localNorm = normalizeStoredProfile(localProfile);
+  const cloudNorm = normalizeStoredProfile(cloudProfile);
+
+  const cloudScores = cloudNorm.lessonQuizScores ?? {};
+  const localScores = localNorm.lessonQuizScores ?? {};
+  const mergedScores: Record<string, number> = { ...cloudScores };
+  for (const [k, v] of Object.entries(localScores)) {
+    mergedScores[k] = k in mergedScores ? Math.max(mergedScores[k], v) : v;
+  }
+
+  const cloudSessions = cloudNorm.lessonSessionProgress ?? {};
+  const localSessions = localNorm.lessonSessionProgress ?? {};
+  const mergedSessions: Record<string, number> = { ...cloudSessions };
+  for (const [k, v] of Object.entries(localSessions)) {
+    mergedSessions[k] = k in mergedSessions ? Math.max(mergedSessions[k], v) : v;
+  }
+
+  const walletById = new Map<string, WalletTransaction>();
+  for (const tx of [...(localNorm.walletHistory ?? []), ...(cloudNorm.walletHistory ?? [])]) {
+    if (!walletById.has(tx.id)) walletById.set(tx.id, tx);
+  }
+  const tokenById = new Map<string, TokenTransaction>();
+  for (const tx of [...(localNorm.tokenHistory ?? []), ...(cloudNorm.tokenHistory ?? [])]) {
+    if (!tokenById.has(tx.id)) tokenById.set(tx.id, tx);
+  }
+  const projectById = new Map<string, PortfolioProject>();
+  for (const proj of [...(localNorm.portfolioProjects ?? []), ...(cloudNorm.portfolioProjects ?? [])]) {
+    if (!projectById.has(proj.id)) projectById.set(proj.id, proj);
+  }
+
+  const mergedChecklist: Record<string, string[]> = { ...(cloudNorm.questChecklist ?? {}) };
+  for (const [qid, reqs] of Object.entries(localNorm.questChecklist ?? {})) {
+    mergedChecklist[qid] = Array.from(new Set([...(mergedChecklist[qid] ?? []), ...reqs]));
+  }
+
+  const mergedSub = (() => {
+    const a = localNorm.subscription;
+    const b = cloudNorm.subscription;
+    if (a && b) {
+      return Date.parse(a.expiresAt) >= Date.parse(b.expiresAt) ? a : b;
+    }
+    return a ?? b ?? null;
+  })();
+
+  const localMiningEnd = Date.parse(localNorm.miningSessionEndsAt || '');
+  const cloudMiningEnd = Date.parse(cloudNorm.miningSessionEndsAt || '');
+  const useLocalMining =
+    Number.isFinite(localMiningEnd) &&
+    (!Number.isFinite(cloudMiningEnd) || localMiningEnd >= cloudMiningEnd);
+
+  const lastDaily =
+    [localNorm.lastDailyClaimDate || '', cloudNorm.lastDailyClaimDate || ''].sort().pop() || undefined;
+  const rawMergedWeekly =
+    (cloudNorm.weeklyDays?.length ?? 0) > 0 && lastDaily === cloudNorm.lastDailyClaimDate
+      ? cloudNorm.weeklyDays
+      : localNorm.weeklyDays;
+
+  return {
+    ...cloudNorm,
+    ...localNorm,
+    displayName:
+      !isDefaultNameOrHandle(cloudNorm)
+        ? cloudNorm.displayName
+        : localNorm.displayName,
+    handle:
+      cloudNorm.handle && cloudNorm.handle !== 'learner'
+        ? cloudNorm.handle
+        : localNorm.handle,
+    xp: Math.max(localNorm.xp, cloudNorm.xp),
+    skillTokens: Math.max(localNorm.skillTokens ?? 0, cloudNorm.skillTokens ?? 0),
+    miningStreakDays: Math.max(localNorm.miningStreakDays ?? 0, cloudNorm.miningStreakDays ?? 0),
+    lastMiningClaimDate:
+      [localNorm.lastMiningClaimDate || '', cloudNorm.lastMiningClaimDate || ''].sort().pop() ||
+      undefined,
+    miningSessionStartedAt: useLocalMining
+      ? localNorm.miningSessionStartedAt ?? null
+      : cloudNorm.miningSessionStartedAt ?? null,
+    miningSessionEndsAt: useLocalMining
+      ? localNorm.miningSessionEndsAt ?? null
+      : cloudNorm.miningSessionEndsAt ?? null,
+    miningPowerLevel: Math.max(localNorm.miningPowerLevel ?? 1, cloudNorm.miningPowerLevel ?? 1),
+    tokenHistory: Array.from(tokenById.values())
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, 50),
+    testPiBalance: Math.max(localNorm.testPiBalance ?? 0, cloudNorm.testPiBalance ?? 0),
+    piWalletAddress: localNorm.piWalletAddress || cloudNorm.piWalletAddress || '',
+    walletHistory: Array.from(walletById.values())
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .slice(0, 50),
+    subscription: mergedSub,
+    streakDays: Math.max(localNorm.streakDays, cloudNorm.streakDays),
+    repairedDaysCount: Math.max(localNorm.repairedDaysCount ?? 0, cloudNorm.repairedDaysCount ?? 0),
+    lastDailyClaimDate: lastDaily,
+    weeklyEarnedXp: Math.max(localNorm.weeklyEarnedXp, cloudNorm.weeklyEarnedXp),
+    weeklyGoalXp: cloudNorm.assessmentResult ? cloudNorm.weeklyGoalXp : localNorm.weeklyGoalXp,
+    weeklyDays: reconcileWeeklyCalendar(rawMergedWeekly, lastDaily),
+    enrolledPathIds: Array.from(new Set([...(cloudNorm.enrolledPathIds ?? []), ...(localNorm.enrolledPathIds ?? [])])),
+    completedQuestIds: Array.from(new Set([...(cloudNorm.completedQuestIds ?? []), ...(localNorm.completedQuestIds ?? [])])),
+    completedLessonIds: Array.from(new Set([...(cloudNorm.completedLessonIds ?? []), ...(localNorm.completedLessonIds ?? [])])),
+    lessonQuizScores: mergedScores,
+    lessonSessionProgress: mergedSessions,
+    lastLessonBySubSkill: { ...(cloudNorm.lastLessonBySubSkill ?? {}), ...(localNorm.lastLessonBySubSkill ?? {}) },
+    questChecklist: mergedChecklist,
+    portfolioProjects: Array.from(projectById.values()).slice(0, 40),
+    unlockedAchievementIds: Array.from(
+      new Set([...(cloudNorm.unlockedAchievementIds ?? []), ...(localNorm.unlockedAchievementIds ?? [])])
+    ),
+    claimedRewardMilestones: Array.from(
+      new Set([...(cloudNorm.claimedRewardMilestones ?? []), ...(localNorm.claimedRewardMilestones ?? [])])
+    ),
+    skillsProgress:
+      (cloudNorm.skillsProgress?.length ?? 0) >= (localNorm.skillsProgress?.length ?? 0)
+        ? cloudNorm.skillsProgress
+        : localNorm.skillsProgress,
+    assessmentResult: localNorm.assessmentResult ?? cloudNorm.assessmentResult ?? null,
+    onboardingCompleted: Boolean(
+      localNorm.onboardingCompleted ||
+        cloudNorm.onboardingCompleted ||
+        (cloudNorm.xp ?? 0) > 0 ||
+        (localNorm.xp ?? 0) > 0
+    ),
+    selectedCategoryId: localNorm.selectedCategoryId || cloudNorm.selectedCategoryId,
+    activeSubSkillId: localNorm.activeSubSkillId || cloudNorm.activeSubSkillId,
+    preferredLanguage: normalizeLearningLanguage(localNorm.preferredLanguage ?? cloudNorm.preferredLanguage),
+  };
+}
+
+function readStoredPiSessionToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(PI_SESSION_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
 
 function evaluateUnlockedAchievements(profile: LearnerProfile): {
   unlockedIds: string[];
@@ -244,15 +510,27 @@ function evaluateUnlockedAchievements(profile: LearnerProfile): {
   };
 }
 
-function getTodayKey(): string {
-  return new Date().toISOString().slice(0, 10);
+function getViewFromPathname(pathname: string): ViewRoute | null {
+  const clean = pathname.replace(/\/+$/, '').toLowerCase();
+  if (clean === '/privacy' || clean === '/privacy-policy') return 'privacy';
+  if (clean === '/terms' || clean === '/terms-of-service') return 'terms';
+  return null;
 }
 
 export function SkillQuestProvider({ children }: { children: React.ReactNode }) {
   const { googleUser } = useAuth();
-  const [currentView, setCurrentView] = useState<ViewRoute>('landing');
+  const [currentView, setCurrentView] = useState<ViewRoute>(() => {
+    if (typeof window === 'undefined') return 'landing';
+    return getViewFromPathname(window.location.pathname) ?? 'landing';
+  });
   const [selectedQuestId, setSelectedQuestId] = useState<string>(QUESTS[0].id);
-  const [profile, setProfile] = useState<LearnerProfile>(() => storageRepository.loadProfile());
+  const [profile, setProfile] = useState<LearnerProfile>(() => {
+    const initial = storageRepository.loadProfile('guest');
+    return {
+      ...initial,
+      weeklyDays: reconcileWeeklyCalendar(initial.weeklyDays, initial.lastDailyClaimDate),
+    };
+  });
   const [selectedSubSkillId, setSelectedSubSkillId] = useState<string>(
     () => profile.activeSubSkillId ?? SUB_SKILLS[4]?.id ?? SUB_SKILLS[0].id
   );
@@ -267,9 +545,15 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   const [isLessonTheaterActive, setLessonTheaterActive] = useState(false);
   const [cloudNotifications, setCloudNotifications] = useState<FirestoreNotificationDoc[]>([]);
   const [dailyCheckInModalOpen, setDailyCheckInModalOpen] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const firestoreHydratedUidRef = useRef<string | null>(null);
   const firestoreSyncTimerRef = useRef<number | null>(null);
+  const piSessionRef = useRef<PiCloudSession | null>(null);
+  const piHydratedUidRef = useRef<string | null>(null);
+  const piSyncTimerRef = useRef<number | null>(null);
+  const profileRef = useRef<LearnerProfile>(profile);
+  profileRef.current = profile;
 
   const showToast = useCallback(
     (title: string, description?: string, tone: ToastMessage['tone'] = 'success') => {
@@ -285,32 +569,72 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   const dismissToast = useCallback(() => setToast(null), []);
   const dismissLevelUp = useCallback(() => setLevelUpEvent(null), []);
 
+  // Reconcile weekly calendar on day transitions & tick 24h mining countdown smoothly
+  useEffect(() => {
+    const endsAt = profile.miningSessionEndsAt ? Date.parse(profile.miningSessionEndsAt) : NaN;
+    const isRunning = Number.isFinite(endsAt) && endsAt > Date.now();
+    const intervalMs = isRunning ? 1000 : 60_000;
+
+    const timer = window.setInterval(() => {
+      const currentNow = Date.now();
+      setNowMs(currentNow);
+
+      const todayKey = getLocalDateKey(new Date(currentNow));
+      const curWeekly = profileRef.current.weeklyDays;
+      const expectedKeys = getCurrentWeekDateKeys(new Date(currentNow));
+      const needsWeekUpdate =
+        !Array.isArray(curWeekly) ||
+        curWeekly.length !== 7 ||
+        curWeekly.some((d, idx) => d.dateKey !== expectedKeys[idx]) ||
+        curWeekly.some(
+          (d) => !d.completed && d.dateKey && ((d.dateKey < todayKey && d.status !== 'missed') || (d.dateKey >= todayKey && d.status === 'missed'))
+        );
+
+      if (needsWeekUpdate) {
+        setProfile((prev) => {
+          const reconciled = {
+            ...prev,
+            weeklyDays: reconcileWeeklyCalendar(prev.weeklyDays, prev.lastDailyClaimDate),
+          };
+          storageRepository.saveProfile(reconciled);
+          return reconciled;
+        });
+      }
+    }, intervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [profile.miningSessionEndsAt]);
+
   // Hydrate learner profile and live notifications from Firestore on Google Sign-In
   useEffect(() => {
     if (!googleUser || !googleUser.emailVerified) {
       firestoreHydratedUidRef.current = null;
       setCloudNotifications([]);
+      if (!piSessionRef.current) {
+        storageRepository.setActiveAccountKey('guest');
+      }
       return;
     }
 
     let cancelled = false;
     const uid = googleUser.uid;
+    const accountKey = `fb:${uid}`;
+    storageRepository.setActiveAccountKey(accountKey);
+    const baseLocalProfile = storageRepository.loadProfile(accountKey);
 
     const hydrate = async () => {
       try {
-        const merged = await ensureFirestoreUserProfile(uid, profile, {
+        const merged = await ensureFirestoreUserProfile(uid, baseLocalProfile, {
           email: googleUser.email,
-          authProvider: 'google',
+          piUsername: piSessionRef.current?.username ?? null,
+          authProvider: piSessionRef.current ? 'hybrid' : 'google',
         });
         if (!cancelled && merged) {
           firestoreHydratedUidRef.current = uid;
           const display = googleUser.displayName?.trim();
           const emailPrefix = googleUser.email?.split('@')[0];
           const isPlaceholder =
-            !merged.displayName ||
-            merged.displayName === 'SkillQuest Learner' ||
-            merged.displayName === 'Alex Rivera' ||
-            merged.displayName === 'Maya Lin';
+            !merged.displayName || merged.displayName === 'SkillQuest Learner';
           const finalProfile: LearnerProfile = {
             ...merged,
             displayName: isPlaceholder && display ? display : merged.displayName,
@@ -319,12 +643,21 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
                 ? emailPrefix.toLowerCase().replace(/[^a-z0-9._-]/g, '') || 'learner'
                 : merged.handle,
             avatarUrl: merged.avatarUrl || googleUser.photoURL || undefined,
+            weeklyDays: reconcileWeeklyCalendar(merged.weeklyDays, merged.lastDailyClaimDate),
           };
           setProfile(finalProfile);
-          storageRepository.saveProfile(finalProfile);
+          storageRepository.saveProfile(finalProfile, accountKey);
         }
       } catch {
-        // Keep local fallback seamlessly if offline
+        if (!cancelled) {
+          setProfile({
+            ...baseLocalProfile,
+            weeklyDays: reconcileWeeklyCalendar(
+              baseLocalProfile.weeklyDays,
+              baseLocalProfile.lastDailyClaimDate
+            ),
+          });
+        }
       }
     };
 
@@ -345,8 +678,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       cancelled = true;
       unsubscribe();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [googleUser?.uid, googleUser?.emailVerified]);
+  }, [googleUser]);
 
   // Debounced sync of profile mutations to Firestore for authenticated Google users
   useEffect(() => {
@@ -360,6 +692,8 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     firestoreSyncTimerRef.current = window.setTimeout(() => {
       void syncLearnerProfileToFirestore(googleUser.uid, profile, {
         email: googleUser.email,
+        piUsername: piSessionRef.current?.username ?? null,
+        authProvider: piSessionRef.current ? 'hybrid' : 'google',
       }).catch(() => {});
     }, 650);
 
@@ -369,6 +703,156 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       }
     };
   }, [googleUser, profile]);
+
+  // Debounced sync of profile mutations to /api/pi/profile for Pi-only signed-in Pioneers
+  useEffect(() => {
+    const piSession = piSessionRef.current;
+    if (!piSession || googleUser?.emailVerified) return;
+    if (piHydratedUidRef.current !== piSession.uid) return;
+
+    if (piSyncTimerRef.current) {
+      window.clearTimeout(piSyncTimerRef.current);
+    }
+
+    piSyncTimerRef.current = window.setTimeout(() => {
+      const token = piSession.sessionToken || readStoredPiSessionToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SkillQuest',
+      };
+      if (token) {
+        headers['X-Pi-Session'] = token;
+      }
+      void fetch('/api/pi/profile', {
+        method: 'PUT',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({ profile }),
+      }).catch(() => {});
+    }, 700);
+
+    return () => {
+      if (piSyncTimerRef.current) {
+        window.clearTimeout(piSyncTimerRef.current);
+      }
+    };
+  }, [googleUser?.emailVerified, profile]);
+
+  const hydratePiCloudAccount = useCallback(
+    async (piUser: { uid: string; username: string }, sessionToken?: string | null) => {
+      piSessionRef.current = {
+        uid: piUser.uid,
+        username: piUser.username,
+        sessionToken: sessionToken ?? readStoredPiSessionToken(),
+      };
+
+      // When Google is already primary, bind handle cleanly and let Firestore hold combined cloud sync
+      if (googleUser?.emailVerified) {
+        const cleaned = piUser.username
+          .trim()
+          .replace(/^@+/, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9._-]/g, '');
+        if (cleaned) {
+          setProfile((prev) => {
+            const updated: LearnerProfile = {
+              ...prev,
+              handle: !prev.handle || prev.handle === 'learner' ? cleaned : prev.handle,
+              displayName:
+                !prev.displayName || prev.displayName === 'SkillQuest Learner'
+                  ? `@${cleaned}`
+                  : prev.displayName,
+            };
+            storageRepository.saveProfile(updated);
+            return updated;
+          });
+        }
+        return;
+      }
+
+      const accountKey = `pi:${piUser.uid}`;
+      storageRepository.setActiveAccountKey(accountKey);
+      const localForPi = storageRepository.loadProfile(accountKey);
+      const cleaned = piUser.username
+        .trim()
+        .replace(/^@+/, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '');
+
+      const withHandleLocal: LearnerProfile = {
+        ...localForPi,
+        handle:
+          (!localForPi.handle || localForPi.handle === 'learner') && cleaned
+            ? cleaned
+            : localForPi.handle,
+        displayName:
+          (!localForPi.displayName || localForPi.displayName === 'SkillQuest Learner') && cleaned
+            ? `@${cleaned}`
+            : localForPi.displayName,
+        weeklyDays: reconcileWeeklyCalendar(
+          localForPi.weeklyDays,
+          localForPi.lastDailyClaimDate
+        ),
+      };
+
+      setProfile(withHandleLocal);
+      storageRepository.saveProfile(withHandleLocal, accountKey);
+
+      try {
+        const token = piSessionRef.current?.sessionToken || readStoredPiSessionToken();
+        const headers: Record<string, string> = {
+          'X-Requested-With': 'SkillQuest',
+        };
+        if (token) {
+          headers['X-Pi-Session'] = token;
+        }
+        const res = await fetch('/api/pi/profile', {
+          method: 'GET',
+          credentials: 'include',
+          headers,
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { profile?: LearnerProfile | null };
+          if (data.profile && typeof data.profile === 'object') {
+            const merged = mergeProfilesPreferProgress(withHandleLocal, data.profile);
+            piHydratedUidRef.current = piUser.uid;
+            setProfile(merged);
+            storageRepository.saveProfile(merged, accountKey);
+            if (merged.activeSubSkillId) {
+              setSelectedSubSkillId(merged.activeSubSkillId);
+            }
+            return;
+          }
+        }
+      } catch {
+        // Offline or network hiccup — local partitioned snapshot stays intact
+      }
+
+      piHydratedUidRef.current = piUser.uid;
+    },
+    [googleUser?.emailVerified]
+  );
+
+  const clearPiCloudAccount = useCallback(() => {
+    piSessionRef.current = null;
+    piHydratedUidRef.current = null;
+    if (piSyncTimerRef.current) {
+      window.clearTimeout(piSyncTimerRef.current);
+      piSyncTimerRef.current = null;
+    }
+
+    if (!googleUser?.emailVerified) {
+      storageRepository.setActiveAccountKey('guest');
+      const guestProfile = storageRepository.loadProfile('guest');
+      setProfile({
+        ...guestProfile,
+        weeklyDays: reconcileWeeklyCalendar(
+          guestProfile.weeklyDays,
+          guestProfile.lastDailyClaimDate
+        ),
+      });
+    }
+  }, [googleUser?.emailVerified]);
 
   const markCloudNotificationRead = useCallback(
     (notifId: string) => {
@@ -411,6 +895,21 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     [googleUser?.emailVerified, googleUser?.uid]
   );
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const pathView = getViewFromPathname(window.location.pathname);
+      if (pathView) {
+        setLessonTheaterActive(false);
+        setCurrentView(pathView);
+      } else {
+        setCurrentView((prev) => (prev === 'privacy' || prev === 'terms' ? 'landing' : prev));
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   const navigate = useCallback((view: ViewRoute, options?: NavigateOptions) => {
     if (options?.questId) {
       setSelectedQuestId(options.questId);
@@ -429,6 +928,17 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     }
     if (view !== 'sub-skill') {
       setLessonTheaterActive(false);
+    }
+    if (typeof window !== 'undefined') {
+      const search = window.location.search || '';
+      const currentPathView = getViewFromPathname(window.location.pathname);
+      if (view === 'privacy' && currentPathView !== 'privacy') {
+        window.history.pushState({ view: 'privacy' }, '', `/privacy${search}`);
+      } else if (view === 'terms' && currentPathView !== 'terms') {
+        window.history.pushState({ view: 'terms' }, '', `/terms${search}`);
+      } else if (view !== 'privacy' && view !== 'terms' && currentPathView) {
+        window.history.pushState({ view }, '', `/${search}`);
+      }
     }
     setCurrentView(view);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -534,16 +1044,8 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       .replace(/[^a-z0-9._-]/g, '');
     if (!cleaned) return;
     setProfile((prev) => {
-      const hasDefaultHandle =
-        !prev.handle ||
-        prev.handle === 'learner' ||
-        prev.handle === 'alexrivera.pi' ||
-        prev.handle === 'mayalin.pi';
-      const hasDefaultName =
-        !prev.displayName ||
-        prev.displayName === 'SkillQuest Learner' ||
-        prev.displayName === 'Alex Rivera' ||
-        prev.displayName === 'Maya Lin';
+      const hasDefaultHandle = !prev.handle || prev.handle === 'learner';
+      const hasDefaultName = !prev.displayName || prev.displayName === 'SkillQuest Learner';
       if (!hasDefaultHandle && !hasDefaultName) return prev;
       const updated: LearnerProfile = {
         ...prev,
@@ -695,31 +1197,6 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     [persistAndSetProfile, selectedSubSkillId]
   );
 
-  const resetCurrentProfile = useCallback(() => {
-    const reset = storageRepository.resetProfile();
-    setProfile(reset);
-    setLevelUpEvent(null);
-    showToast(
-      translateTriOrMulti(preferredLanguage, {
-        en: 'Progress reset',
-        ar: 'تمت إعادة تعيين التقدّم',
-        fr: 'Progression réinitialisée',
-        es: 'Progreso restablecido',
-        de: 'Fortschritt zurückgesetzt',
-        tr: 'İlerleme sıfırlandı',
-      }),
-      translateTriOrMulti(preferredLanguage, {
-        en: 'Profile restored to Level 1 starting state.',
-        ar: 'تمت استعادة الحساب إلى نقطة البداية (المستوى 1).',
-        fr: 'Profil réinitialisé au Niveau 1.',
-        es: 'Perfil restaurado al Nivel 1.',
-        de: 'Profil auf Level 1 zurückgesetzt.',
-        tr: 'Profil Seviye 1 başlangıç durumuna sıfırlandı.',
-      }),
-      'info'
-    );
-  }, [preferredLanguage, showToast]);
-
   const enrollInPath = useCallback(
     (pathId: string) => {
       const path = LEARNING_PATHS.find((p) => p.id === pathId);
@@ -808,19 +1285,48 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     const sub = profile.subscription;
     if (!sub || sub.status !== 'active') return null;
     const expiresMs = Date.parse(sub.expiresAt);
-    if (!Number.isFinite(expiresMs) || expiresMs <= Date.now()) return null;
+    if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) return null;
     return sub;
-  }, [profile.subscription]);
+  }, [nowMs, profile.subscription]);
 
-  const isProSubscribed = Boolean(activeSubscription);
+  const effectiveSubscriptionTier = useMemo<SubscriptionTierId>(
+    () => getEffectiveSubscriptionTier(activeSubscription),
+    [activeSubscription]
+  );
+
+  const isSubscribed = effectiveSubscriptionTier !== 'free';
+  const isProSubscribed = effectiveSubscriptionTier === 'pro';
+  const canAccessLiveVoice = canUseLiveVoiceTutor(activeSubscription);
+
+  const starterSubSkillId = useMemo(() => {
+    if (profile.activeSubSkillId) return profile.activeSubSkillId;
+    if (profile.selectedCategoryId) {
+      const firstInCat = SUB_SKILLS.find((s) => s.categoryId === profile.selectedCategoryId);
+      if (firstInCat) return firstInCat.id;
+    }
+    return 'sub-ai-prompts';
+  }, [profile.activeSubSkillId, profile.selectedCategoryId]);
+
+  const isSubSkillAccessible = useCallback(
+    (subSkillId: string, categoryId?: string) =>
+      isSubSkillUnlocked(subSkillId, categoryId, starterSubSkillId, activeSubscription),
+    [activeSubscription, starterSubSkillId]
+  );
+
+  const isLessonAccessible = useCallback(
+    (subSkillId: string, categoryId: string | undefined, lessonOrder: number) =>
+      isLessonUnlocked(subSkillId, categoryId, lessonOrder, starterSubSkillId, activeSubscription),
+    [activeSubscription, starterSubSkillId]
+  );
 
   const completeLesson = useCallback(
     (subSkillId: string, lessonId: string, xpReward: number, quizScore?: number) => {
       const subSkill = getSubSkillById(subSkillId);
       const alreadyDone = (profile.completedLessonIds ?? []).includes(lessonId);
       const baseXp = alreadyDone ? 0 : xpReward;
-      const awardedXp = isProSubscribed ? Math.round(baseXp * 1.25) : baseXp;
-      const awardedSqt = alreadyDone ? 0 : 5;
+      const xpMult = getXpMultiplierForSubscription(activeSubscription);
+      const awardedXp = Math.round(baseXp * xpMult);
+      const awardedSqt = alreadyDone ? 0 : 0.025;
       const localizedSub = subSkill ? getLocalizedSubSkill(subSkill, preferredLanguage) : undefined;
 
       persistAndSetProfile(
@@ -876,7 +1382,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
           const draft: LearnerProfile = {
             ...prev,
             xp: prev.xp + awardedXp,
-            skillTokens: (prev.skillTokens ?? 0) + awardedSqt,
+            skillTokens: round4((prev.skillTokens ?? 0) + awardedSqt),
             tokenHistory: nextHistory,
             weeklyEarnedXp: prev.weeklyEarnedXp + awardedXp,
             streakDays: Math.max(1, prev.streakDays),
@@ -938,7 +1444,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
             })
       );
     },
-    [isProSubscribed, persistAndSetProfile, preferredLanguage, profile.completedLessonIds, showToast]
+    [activeSubscription, persistAndSetProfile, preferredLanguage, profile.completedLessonIds, showToast]
   );
 
   const toggleQuestRequirement = useCallback(
@@ -1169,47 +1675,38 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     [persistAndSetProfile, preferredLanguage, showToast]
   );
 
-  const toggleWeeklyDay = useCallback(
-    (dayIndex: number) => {
-      persistAndSetProfile((prev) => {
-        const updatedDays = prev.weeklyDays.map((d, idx) =>
-          idx === dayIndex
-            ? {
-                ...d,
-                completed: !d.completed,
-                minutes: !d.completed ? Math.max(25, d.minutes || 30) : 0,
-              }
-            : d
-        );
-        return {
-          ...prev,
-          weeklyDays: updatedDays,
-        };
-      });
-    },
-    [persistAndSetProfile]
+  const todayDateKey = getLocalDateKey(new Date(nowMs));
+  const reconciledWeeklyDays = useMemo(
+    () => reconcileWeeklyCalendar(profile.weeklyDays, profile.lastDailyClaimDate),
+    [profile.lastDailyClaimDate, profile.weeklyDays, todayDateKey]
   );
 
-  const hasClaimedDailyToday = profile.lastDailyClaimDate === getTodayKey();
+  const hasClaimedDailyToday = useMemo(() => {
+    if (profile.lastDailyClaimDate === todayDateKey) return true;
+    const todaySlot = reconciledWeeklyDays.find((d) => d.dateKey === todayDateKey);
+    return Boolean(todaySlot?.completed);
+  }, [profile.lastDailyClaimDate, reconciledWeeklyDays, todayDateKey]);
 
   const claimDailyReward = useCallback(() => {
-    const today = getTodayKey();
-    if (profile.lastDailyClaimDate === today) {
+    const today = getLocalDateKey();
+    const currentWeek = reconcileWeeklyCalendar(profile.weeklyDays, profile.lastDailyClaimDate);
+    const todaySlot = currentWeek.find((d) => d.dateKey === today);
+    if (profile.lastDailyClaimDate === today || todaySlot?.completed) {
       showToast(
         translateTriOrMulti(preferredLanguage, {
-          en: 'Daily reward already claimed',
-          ar: 'تم استلام المكافأة اليومية بالفعل',
+          en: 'Daily reward already claimed today',
+          ar: 'تم تسجيل حضور اليوم بالفعل',
           fr: 'Récompense déjà réclamée aujourd’hui',
-          es: 'Recompensa diaria ya reclamada',
-          de: 'Tagesbelohnung bereits abgeholt',
-          tr: 'Günlük ödül zaten alındı',
+          es: 'Recompensa diaria ya reclamada hoy',
+          de: 'Tagesbelohnung heute bereits abgeholt',
+          tr: 'Günlük ödül bugün zaten alındı',
         }),
         translateTriOrMulti(preferredLanguage, {
-          en: 'Come back tomorrow to extend your streak.',
-          ar: 'عد غداً لمواصلة سلسلتك اليومية.',
+          en: 'Come back tomorrow for your next daily check-in.',
+          ar: 'عد غداً لتسجيل يوم جديد في سلسلتك.',
           fr: 'Revenez demain pour prolonger votre série.',
-          es: 'Vuelve mañana para ampliar tu racha.',
-          de: 'Komm morgen wieder, um deine Serie fortzusetzen.',
+          es: 'Vuelve mañana para continuar tu racha.',
+          de: 'Komm morgen wieder für deinen nächsten Check-in.',
           tr: 'Serini uzatmak için yarın tekrar gel.',
         }),
         'info'
@@ -1218,18 +1715,21 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     }
 
     const baseBonus = profile.streakDays >= 6 ? 75 : 35;
-    const dailyBonus = isProSubscribed ? Math.round(baseBonus * 1.25) : baseBonus;
-    const targetDayLabel =
-      profile.weeklyDays.find((d) => !d.completed)?.day ??
-      profile.weeklyDays[profile.weeklyDays.length - 1]?.day ??
-      'Today';
+    const xpMult = getXpMultiplierForSubscription(activeSubscription);
+    const dailyBonus = Math.round(baseBonus * xpMult);
+    const targetDayLabel = todaySlot?.day ?? 'Today';
 
     persistAndSetProfile((prev) => {
       const nextStreak = prev.streakDays + 1;
-      const firstIncompleteIdx = prev.weeklyDays.findIndex((d) => !d.completed);
-      const updatedDays = prev.weeklyDays.map((d, idx) =>
-        idx === (firstIncompleteIdx >= 0 ? firstIncompleteIdx : prev.weeklyDays.length - 1)
-          ? { ...d, completed: true, minutes: Math.max(25, d.minutes || 30) }
+      const syncedWeek = reconcileWeeklyCalendar(prev.weeklyDays, prev.lastDailyClaimDate);
+      const updatedDays = syncedWeek.map((d) =>
+        d.dateKey === today
+          ? {
+              ...d,
+              completed: true,
+              status: 'claimed' as const,
+              minutes: Math.max(25, d.minutes || 30),
+            }
           : d
       );
 
@@ -1261,7 +1761,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       }).catch(() => {});
       void addNotificationToFirestore(googleUser.uid, {
         title: `Daily Check-In Claimed (+${dailyBonus} XP)`,
-        body: `Streak extended on ${targetDayLabel}.`,
+        body: `Checked in on ${targetDayLabel} (${today}).`,
         category: 'streak',
         read: false,
       }).catch(() => {});
@@ -1269,12 +1769,12 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
     showToast(
       translateTriOrMulti(preferredLanguage, {
-        en: `Daily streak reward claimed (+${dailyBonus} XP)`,
-        ar: `تم استلام مكافأة السلسلة اليومية (+${dailyBonus} XP)`,
-        fr: `Récompense quotidienne réclamée (+${dailyBonus} XP)`,
-        es: `Recompensa diaria reclamada (+${dailyBonus} XP)`,
-        de: `Tägliche Belohnung erhalten (+${dailyBonus} XP)`,
-        tr: `Günlük seri ödülü alındı (+${dailyBonus} XP)`,
+        en: `Daily check-in complete (+${dailyBonus} XP)`,
+        ar: `تم تسجيل حضور اليوم بنجاح (+${dailyBonus} XP)`,
+        fr: `Check-in quotidien validé (+${dailyBonus} XP)`,
+        es: `Registro diario completado (+${dailyBonus} XP)`,
+        de: `Täglicher Check-in erledigt (+${dailyBonus} XP)`,
+        tr: `Günlük giriş tamamlandı (+${dailyBonus} XP)`,
       }),
       profile.streakDays >= 6
         ? translateTriOrMulti(preferredLanguage, {
@@ -1286,18 +1786,18 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
             tr: '7 günlük seri bonusu verildi!',
           })
         : translateTriOrMulti(preferredLanguage, {
-            en: 'Streak extended—keep building momentum.',
-            ar: 'تم تمديد سلسلتك — واصل التقدم!',
-            fr: 'Série prolongée — continuez sur votre lancée.',
-            es: 'Racha extendida: sigue sumando impulso.',
-            de: 'Serie verlängert — bleib am Ball!',
-            tr: 'Seri uzatıldı — ivmeni koru.',
+            en: 'Streak extended for today—see you tomorrow!',
+            ar: 'تم تمديد سلسلتك لليوم — نراك غداً!',
+            fr: 'Série prolongée pour aujourd’hui !',
+            es: 'Racha extendida para hoy.',
+            de: 'Serie für heute verlängert!',
+            tr: 'Seri bugün için uzatıldı!',
           })
     );
   }, [
+    activeSubscription,
     googleUser?.emailVerified,
     googleUser?.uid,
-    isProSubscribed,
     persistAndSetProfile,
     preferredLanguage,
     profile.lastDailyClaimDate,
@@ -1308,13 +1808,41 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
   const repairMissedDay = useCallback(
     (dayIndex: number, adId?: string) => {
-      const targetDay = profile.weeklyDays[dayIndex];
-      if (!targetDay || targetDay.completed) return;
+      const today = getLocalDateKey();
+      const syncedWeek = reconcileWeeklyCalendar(profile.weeklyDays, profile.lastDailyClaimDate);
+      const targetDay = syncedWeek[dayIndex];
+      if (!targetDay || targetDay.completed || !targetDay.dateKey || targetDay.dateKey >= today) {
+        return;
+      }
+
+      if (!adId) {
+        showToast(
+          translateTriOrMulti(preferredLanguage, {
+            en: 'Watch a Pi Ad to restore a missed day',
+            ar: 'شاهد إعلان Pi لتعويض اليوم الفائت',
+            fr: 'Regardez une annonce Pi pour réparer le jour manqué',
+            es: 'Mira un anuncio Pi para reparar el día perdido',
+            de: 'Sieh dir eine Pi-Anzeige an, um den verpassten Tag zu retten',
+            tr: 'Kaçırılan günü telafi etmek için Pi reklamı izleyin',
+          }),
+          undefined,
+          'info'
+        );
+        return;
+      }
 
       const repairBonusXp = 20;
       persistAndSetProfile((prev) => {
-        const updatedDays = prev.weeklyDays.map((d, idx) =>
-          idx === dayIndex ? { ...d, completed: true, minutes: Math.max(25, d.minutes || 25) } : d
+        const curWeek = reconcileWeeklyCalendar(prev.weeklyDays, prev.lastDailyClaimDate);
+        const updatedDays = curWeek.map((d, idx) =>
+          idx === dayIndex
+            ? {
+                ...d,
+                completed: true,
+                status: 'repaired' as const,
+                minutes: Math.max(25, d.minutes || 25),
+              }
+            : d
         );
         const draft: LearnerProfile = {
           ...prev,
@@ -1336,7 +1864,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
       if (googleUser?.uid && googleUser.emailVerified) {
         void recordCheckInToFirestore(googleUser.uid, {
-          dateKey: getTodayKey(),
+          dateKey: targetDay.dateKey,
           dayLabel: targetDay.day,
           status: 'repaired',
           xpEarned: repairBonusXp,
@@ -1344,7 +1872,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         }).catch(() => {});
         void addNotificationToFirestore(googleUser.uid, {
           title: `Streak Day Repaired (${targetDay.day})`,
-          body: `Missed check-in restored via Pi Ad (+${repairBonusXp} XP).`,
+          body: `Missed check-in on ${targetDay.dateKey} restored via Pi Ad (+${repairBonusXp} XP).`,
           category: 'streak',
           read: false,
         }).catch(() => {});
@@ -1353,19 +1881,19 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       showToast(
         translateTriOrMulti(preferredLanguage, {
           en: `Repaired ${targetDay.day} (+${repairBonusXp} XP)`,
-          ar: `تم إصلاح يوم ${targetDay.day} (+${repairBonusXp} XP)`,
+          ar: `تم تعويض يوم ${targetDay.day} (+${repairBonusXp} XP)`,
           fr: `Jour ${targetDay.day} réparé (+${repairBonusXp} XP)`,
           es: `Día ${targetDay.day} reparado (+${repairBonusXp} XP)`,
           de: `${targetDay.day} wiederhergestellt (+${repairBonusXp} XP)`,
           tr: `${targetDay.day} onarıldı (+${repairBonusXp} XP)`,
         }),
         translateTriOrMulti(preferredLanguage, {
-          en: 'Your streak day has been restored.',
-          ar: 'تم ترقيع اليوم الفائت بنجاح.',
-          fr: 'Votre série a été restaurée.',
-          es: 'Tu racha fue restaurada.',
-          de: 'Dein verpasster Tag wurde gerettet.',
-          tr: 'Seri günün başarıyla onarıldı.',
+          en: 'Missed day restored via Pi Rewarded Ad.',
+          ar: 'تم تعويض اليوم الفائت بنجاح عبر مشاهدة الإعلان.',
+          fr: 'Jour manqué restauré via Pi Ad.',
+          es: 'Día perdido restaurado mediante Pi Ad.',
+          de: 'Verpasster Tag über Pi-Anzeige gerettet.',
+          tr: 'Kaçırılan gün Pi reklamı ile telafi edildi.',
         }),
         'success'
       );
@@ -1375,6 +1903,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       googleUser?.uid,
       persistAndSetProfile,
       preferredLanguage,
+      profile.lastDailyClaimDate,
       profile.weeklyDays,
       showToast,
     ]
@@ -1384,7 +1913,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   const MAX_DAILY_AD_BONUSES = 3;
 
   const readAdBonusState = useCallback((): { date: string; count: number; adIds: string[] } => {
-    const today = getTodayKey();
+    const today = getLocalDateKey();
     if (typeof window === 'undefined') return { date: today, count: 0, adIds: [] };
     try {
       const raw = window.localStorage.getItem(AD_BONUS_STORAGE_KEY);
@@ -1414,7 +1943,8 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         return;
       }
 
-      const bonusXp = isProSubscribed ? 38 : 30;
+      const xpMult = getXpMultiplierForSubscription(activeSubscription);
+      const bonusXp = Math.round(30 * xpMult);
       const nextCount = state.count + 1;
       const nextIds = [...state.adIds, adId].slice(-10);
       if (typeof window !== 'undefined') {
@@ -1475,9 +2005,9 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       );
     },
     [
+      activeSubscription,
       googleUser?.emailVerified,
       googleUser?.uid,
-      isProSubscribed,
       persistAndSetProfile,
       preferredLanguage,
       readAdBonusState,
@@ -1540,109 +2070,169 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
   const levelInfo = useMemo(() => calculateLevelInfo(profile.xp), [profile.xp]);
 
-  const hasMinedToday = profile.lastMiningClaimDate === getTodayKey();
+  const endsAtMs = profile.miningSessionEndsAt ? Date.parse(profile.miningSessionEndsAt) : NaN;
+  const isMiningActive = Number.isFinite(endsAtMs) && endsAtMs > nowMs;
+  const isMiningReadyToClaim = Boolean(profile.miningSessionEndsAt) && Number.isFinite(endsAtMs) && endsAtMs <= nowMs;
+  const miningTimeRemainingMs = isMiningActive ? Math.max(0, endsAtMs - nowMs) : 0;
+  const hasMinedToday = isMiningActive;
 
   const miningYieldBreakdown = useMemo<MiningYieldBreakdown>(() => {
-    const base = 2;
-    const levelBonus = levelInfo.level;
-    const streakBonus = Math.min(10, profile.miningStreakDays ?? 0);
-    const lessonsBonus = Math.min(
-      15,
-      Math.floor((profile.completedLessonIds?.length ?? 0) * 0.5)
-    );
+    const base = 0.12;
+    const levelBonus = round4(Math.min(0.08, levelInfo.level * 0.005));
+    const streakBonus = round4(Math.min(0.06, (profile.miningStreakDays ?? 0) * 0.005));
+    const lessonsBonus = round4(Math.min(0.06, (profile.completedLessonIds?.length ?? 0) * 0.002));
+    const subTotal = round4(base + levelBonus + streakBonus + lessonsBonus);
+    const boostPct = getMiningBoostPercentForSubscription(activeSubscription);
+    const tierBonus = round4((subTotal * boostPct) / 100);
     return {
       base,
       levelBonus,
       streakBonus,
       lessonsBonus,
-      total: base + levelBonus + streakBonus + lessonsBonus,
+      tierBonus,
+      total: round4(subTotal + tierBonus),
     };
-  }, [levelInfo.level, profile.completedLessonIds, profile.miningStreakDays]);
+  }, [activeSubscription, levelInfo.level, profile.completedLessonIds, profile.miningStreakDays]);
+
+  const startMiningSession = useCallback(() => {
+    const now = Date.now();
+    const existingEnds = profile.miningSessionEndsAt
+      ? Date.parse(profile.miningSessionEndsAt)
+      : NaN;
+    if (Number.isFinite(existingEnds) && existingEnds > now) {
+      showToast(
+        translateTriOrMulti(preferredLanguage, {
+          en: '24h Mining session already active',
+          ar: 'جلسة التعدين (24 ساعة) قيد التشغيل بالفعل',
+          fr: 'Session de minage 24h déjà active',
+          es: 'Sesión de minería de 24h ya activa',
+          de: '24h-Mining-Sitzung läuft bereits',
+          tr: '24 saatlik madencilik oturumu zaten aktif',
+        }),
+        undefined,
+        'info'
+      );
+      return;
+    }
+
+    if (Number.isFinite(existingEnds) && existingEnds <= now) {
+      showToast(
+        translateTriOrMulti(preferredLanguage, {
+          en: 'Mining reward ready — claim your completed session first!',
+          ar: 'مكافأة التعدين جاهزة — اجمع رصيدك أولاً ثم ابدأ جلسة جديدة!',
+          fr: 'Récompense prête — réclamez votre session d’abord !',
+          es: 'Recompensa lista: ¡reclama tu sesión primero!',
+          de: 'Belohnung bereit — zuerst Sitzung einsammeln!',
+          tr: 'Madencilik ödülü hazır — önce mevcut oturumu toplayın!',
+        }),
+        undefined,
+        'info'
+      );
+      return;
+    }
+
+    const startedAt = new Date(now).toISOString();
+    const endsAt = new Date(now + MINING_CYCLE_MS).toISOString();
+
+    persistAndSetProfile((prev) => ({
+      ...prev,
+      miningSessionStartedAt: startedAt,
+      miningSessionEndsAt: endsAt,
+      miningPowerLevel: Math.max(1, calculateLevelInfo(prev.xp).level),
+    }));
+
+    playRewardChime();
+    showToast(
+      translateTriOrMulti(preferredLanguage, {
+        en: '24-hour SQT Mining Started!',
+        ar: 'بدأ التعدين المستدام لمدة 24 ساعة!',
+        fr: 'Minage SQT 24h démarré !',
+        es: '¡Minería SQT de 24h iniciada!',
+        de: '24h-SQT-Mining gestartet!',
+        tr: '24 saatlik SQT madenciliği başlatıldı!',
+      }),
+      translateTriOrMulti(preferredLanguage, {
+        en: `Estimated sustainable yield: +${miningYieldBreakdown.total.toFixed(4)} SQT after 24h.`,
+        ar: `العائد المستدام المتوقع: +${miningYieldBreakdown.total.toFixed(4)} SQT بعد 24 ساعة.`,
+        fr: `Rendement durable estimé : +${miningYieldBreakdown.total.toFixed(4)} SQT après 24h.`,
+        es: `Rendimiento sostenible estimado: +${miningYieldBreakdown.total.toFixed(4)} SQT tras 24h.`,
+        de: `Geschätzter nachhaltiger Ertrag: +${miningYieldBreakdown.total.toFixed(4)} SQT nach 24h.`,
+        tr: `Tahmini sürdürülebilir kazanç: 24 saat sonra +${miningYieldBreakdown.total.toFixed(4)} SQT.`,
+      }),
+      'success'
+    );
+  }, [miningYieldBreakdown.total, persistAndSetProfile, preferredLanguage, profile.miningSessionEndsAt, showToast]);
 
   const claimDailyMining = useCallback(
     (adId?: string) => {
-      const MINING_COMING_SOON_LOCKED = true;
-      if (MINING_COMING_SOON_LOCKED) {
+      const now = Date.now();
+      const endsMs = profile.miningSessionEndsAt ? Date.parse(profile.miningSessionEndsAt) : NaN;
+
+      if (!profile.miningSessionEndsAt || !Number.isFinite(endsMs)) {
+        // If no session started yet, start the 24h mining session directly
+        startMiningSession();
+        return;
+      }
+
+      if (endsMs > now) {
         showToast(
           translateTriOrMulti(preferredLanguage, {
-            en: 'SQT Mining — Coming Soon',
-            ar: 'التعدين قريباً — Coming Soon',
-            fr: 'Minage SQT — Bientôt disponible',
-            es: 'Minería SQT — Próximamente',
-            de: 'SQT-Mining — Demnächst',
-            tr: 'SQT Madenciliği — Yakında',
+            en: '24h mining cycle still running',
+            ar: 'جلسة التعدين (24 ساعة) مازالت قيد التقدم',
+            fr: 'Cycle de minage 24h en cours',
+            es: 'Ciclo de minería de 24h en progreso',
+            de: '24h-Mining-Zyklus läuft noch',
+            tr: '24 saatlik madencilik döngüsü devam ediyor',
           }),
-          translateTriOrMulti(preferredLanguage, {
-            en: 'Daily mining is temporarily locked while we finalize the next mining release.',
-            ar: 'نظام التعدين اليومي مغلق مؤقتاً حتى اكتمال التحديث القادم.',
-            fr: 'Le minage quotidien est temporairement verrouillé avant la prochaine version.',
-            es: 'La minería diaria está bloqueada temporalmente hasta la próxima actualización.',
-            de: 'Das tägliche Mining ist vorübergehend bis zum nächsten Update gesperrt.',
-            tr: 'Günlük madencilik bir sonraki sürüm hazırlanana kadar geçici olarak kilitlidir.',
-          }),
+          undefined,
           'info'
         );
         return;
       }
 
-      const today = getTodayKey();
-      if (profile.lastMiningClaimDate === today) {
-        showToast(
-          translateTriOrMulti(preferredLanguage, {
-            en: 'Daily SQT already mined',
-            ar: 'تم تعدين حصة SQT اليومية بالفعل',
-            fr: 'SQT quotidien déjà miné',
-            es: 'SQT diario ya minado',
-            de: 'Tägliches SQT bereits gemint',
-            tr: 'Günlük SQT zaten kazıldı',
-          }),
-          translateTriOrMulti(preferredLanguage, {
-            en: 'Return tomorrow for your next session.',
-            ar: 'عد غداً للحصول على دورتك القادمة.',
-            fr: 'Revenez demain pour votre prochaine session.',
-            es: 'Vuelve mañana para tu próxima sesión.',
-            de: 'Komm morgen wieder für die nächste Sitzung.',
-            tr: 'Bir sonraki oturum için yarın tekrar gel.',
-          }),
-          'info'
-        );
-        return;
-      }
-
-      const yesterdayKey = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+      const today = getLocalDateKey(new Date(now));
+      const yesterdayKey = getLocalDateKey(new Date(now - 86_400_000));
       let creditedAmount = miningYieldBreakdown.total;
 
       persistAndSetProfile((prev) => {
-        if (prev.lastMiningClaimDate === today) return prev;
+        const curEnds = prev.miningSessionEndsAt ? Date.parse(prev.miningSessionEndsAt) : NaN;
+        if (!Number.isFinite(curEnds) || curEnds > Date.now()) return prev;
+
         const prevLevel = calculateLevelInfo(prev.xp).level;
-        const base = 2;
-        const levelBonus = prevLevel;
-        const streakBonus = Math.min(10, prev.miningStreakDays ?? 0);
-        const lessonsBonus = Math.min(
-          15,
-          Math.floor((prev.completedLessonIds?.length ?? 0) * 0.5)
-        );
-        const yieldAmount = base + levelBonus + streakBonus + lessonsBonus;
+        const base = 0.12;
+        const levelBonus = round4(Math.min(0.08, prevLevel * 0.005));
+        const streakBonus = round4(Math.min(0.06, (prev.miningStreakDays ?? 0) * 0.005));
+        const lessonsBonus = round4(Math.min(0.06, (prev.completedLessonIds?.length ?? 0) * 0.002));
+        const subTotal = round4(base + levelBonus + streakBonus + lessonsBonus);
+        const boostPct = getMiningBoostPercentForSubscription(prev.subscription);
+        const tierBonus = round4((subTotal * boostPct) / 100);
+        const rawTotal = round4(subTotal + tierBonus);
+        const adMultiplier = adId ? 1.15 : 1;
+        const yieldAmount = round4(rawTotal * adMultiplier);
         creditedAmount = yieldAmount;
 
         const nextMiningStreak =
-          prev.lastMiningClaimDate === yesterdayKey ? (prev.miningStreakDays ?? 0) + 1 : 1;
+          prev.lastMiningClaimDate === yesterdayKey || prev.lastMiningClaimDate === today
+            ? (prev.miningStreakDays ?? 0) + 1
+            : 1;
 
         const tx: TokenTransaction = {
           id: `sqt-mine-${Date.now()}`,
           amount: yieldAmount,
           source: 'mining',
           label: adId
-            ? `Daily Pi Ad Mining (${today})`
-            : `Daily SQT Mining (${today})`,
+            ? `24h Sustainable Mining + Ad Boost (${today})`
+            : `24h Sustainable SQT Mining (${today})`,
           createdAt: new Date().toISOString(),
         };
 
         return {
           ...prev,
-          skillTokens: (prev.skillTokens ?? 0) + yieldAmount,
+          skillTokens: round4((prev.skillTokens ?? 0) + yieldAmount),
           miningStreakDays: nextMiningStreak,
           lastMiningClaimDate: today,
+          miningSessionStartedAt: null,
+          miningSessionEndsAt: null,
           miningPowerLevel: Math.max(1, prevLevel),
           tokenHistory: [tx, ...(prev.tokenHistory ?? [])].slice(0, 50),
         };
@@ -1652,10 +2242,10 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
       if (googleUser?.uid && googleUser.emailVerified) {
         void addNotificationToFirestore(googleUser.uid, {
-          title: `Daily SQT Mined (+${creditedAmount} SQT)`,
+          title: `24h SQT Mined (+${creditedAmount.toFixed(4)} SQT)`,
           body: adId
-            ? `Verified Pi Rewarded Ad session (${adId.slice(0, 24)}).`
-            : `Daily mining yield credited for ${today}.`,
+            ? `24h mining cycle harvested with Pi Ad boost (${adId.slice(0, 20)}).`
+            : `24h sustainable SQT mining yield credited.`,
           category: 'pi_reward',
           read: false,
         }).catch(() => {});
@@ -1663,20 +2253,20 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
       showToast(
         translateTriOrMulti(preferredLanguage, {
-          en: `+${creditedAmount} SQT mined!`,
-          ar: `تم تعدين +${creditedAmount} SQT بنجاح!`,
-          fr: `+${creditedAmount} SQT minés !`,
-          es: `¡+${creditedAmount} SQT minados!`,
-          de: `+${creditedAmount} SQT gemint!`,
-          tr: `+${creditedAmount} SQT kazıldı!`,
+          en: `+${creditedAmount.toFixed(4)} SQT claimed!`,
+          ar: `تم جمع +${creditedAmount.toFixed(4)} SQT بنجاح!`,
+          fr: `+${creditedAmount.toFixed(4)} SQT réclamés !`,
+          es: `¡+${creditedAmount.toFixed(4)} SQT reclamados!`,
+          de: `+${creditedAmount.toFixed(4)} SQT eingesammelt!`,
+          tr: `+${creditedAmount.toFixed(4)} SQT toplandı!`,
         }),
         translateTriOrMulti(preferredLanguage, {
-          en: 'Your daily mining yield has been added to your SQT balance.',
-          ar: 'تمت إضافة عائد التعدين اليومي إلى رصيدك من SQT.',
-          fr: 'Votre rendement quotidien a été ajouté à votre solde SQT.',
-          es: 'Tu rendimiento diario se sumó a tu saldo SQT.',
-          de: 'Dein täglicher Ertrag wurde deinem SQT-Konto gutgeschrieben.',
-          tr: 'Günlük kazım ödülün SQT bakiyene eklendi.',
+          en: 'Added to your SQT balance. Start your next 24h cycle whenever ready.',
+          ar: 'تمت إضافة التوكن لرصيدك — يمكنك بدء دورة 24 ساعة جديدة الآن.',
+          fr: 'Ajouté à votre solde SQT. Vous pouvez lancer un nouveau cycle de 24h.',
+          es: 'Sumado a tu saldo SQT. Puedes iniciar otro ciclo de 24h ahora.',
+          de: 'Deinem SQT-Guthaben gutgeschrieben. Du kannst jetzt eine neue 24h-Runde starten.',
+          tr: 'SQT bakiyene eklendi. Yeni bir 24 saatlik döngü başlatabilirsin.',
         }),
         'success'
       );
@@ -1687,8 +2277,9 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       miningYieldBreakdown.total,
       persistAndSetProfile,
       preferredLanguage,
-      profile.lastMiningClaimDate,
+      profile.miningSessionEndsAt,
       showToast,
+      startMiningSession,
     ]
   );
 
@@ -1701,7 +2292,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       }));
       showToast(
         translateTriOrMulti(preferredLanguage, {
-          en: 'Pi wallet address saved',
+          en: 'Pi wallet address updated',
           ar: 'تم حفظ عنوان محفظة Pi',
           fr: 'Adresse Pi enregistrée',
           es: 'Dirección Pi guardada',
@@ -1718,20 +2309,20 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   const depositTestPi = useCallback(
     (
       amount: number,
-      method: 'pi_sdk' | 'manual_entry',
+      _method: 'pi_sdk',
       note?: string,
       paymentId?: string,
       txid?: string
     ): boolean => {
-      if (!Number.isFinite(amount) || amount <= 0 || amount > 100000) {
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 100000 || !paymentId) {
         showToast(
           translateTriOrMulti(preferredLanguage, {
-            en: 'Enter a valid Pi amount',
-            ar: 'أدخل مبلغ Pi صالحاً',
-            fr: 'Montant Pi invalide',
-            es: 'Ingresa un monto Pi válido',
-            de: 'Gültigen Pi-Betrag eingeben',
-            tr: 'Geçerli bir Pi tutarı girin',
+            en: 'A verified Pi Network payment is required to deposit.',
+            ar: 'يتطلب الإيداع إتمام عملية دفع حقيقية وموثقة عبر شبكة Pi.',
+            fr: 'Un paiement Pi Network vérifié est requis.',
+            es: 'Se requiere un pago verificado de Pi Network para depositar.',
+            de: 'Eine verifizierte Pi-Zahlung ist für Einzahlungen erforderlich.',
+            tr: 'Yatırma işlemi için doğrulanmış bir Pi ödemesi gerekir.',
           }),
           undefined,
           'warning'
@@ -1739,67 +2330,67 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         return false;
       }
 
-      const cleanAmount = Math.round(amount * 10000) / 10000;
-      const defaultNote =
-        method === 'pi_sdk'
-          ? translateTriOrMulti(preferredLanguage, {
-              en: 'Pi Deposit',
-              ar: 'إيداع Pi',
-              fr: 'Dépôt Pi',
-              es: 'Depósito Pi',
-              de: 'Pi-Einzahlung',
-              tr: 'Pi Yatırma',
-            })
-          : translateTriOrMulti(preferredLanguage, {
-              en: 'Direct Test-Pi Wallet Entry',
-              ar: 'إدخال رصيد Test-Pi في المحفظة',
-              fr: 'Entrée directe Test-Pi',
-              es: 'Ingreso directo de Test-Pi',
-              de: 'Direkte Test-Pi-Einbuchung',
-              tr: 'Doğrudan Test-Pi Girişi',
-            });
+      const cleanAmount = round4(amount);
+      const defaultNote = translateTriOrMulti(preferredLanguage, {
+        en: 'Pi Network Deposit',
+        ar: 'إيداع Pi موثّق',
+        fr: 'Dépôt Pi Network',
+        es: 'Depósito Pi Network',
+        de: 'Pi-Einzahlung',
+        tr: 'Pi Yatırma',
+      });
 
       const tx: WalletTransaction = {
         id: `wtx-in-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
-        type: method === 'pi_sdk' ? 'deposit' : 'entry',
+        type: 'deposit',
         amountPi: cleanAmount,
         status: 'completed',
         note: (note?.trim() || defaultNote).slice(0, 160),
-        paymentId: paymentId?.slice(0, 128),
+        paymentId: paymentId.slice(0, 128),
         txid: txid?.slice(0, 160),
         createdAt: new Date().toISOString(),
       };
 
       persistAndSetProfile((prev) => ({
         ...prev,
-        testPiBalance: Math.round(((prev.testPiBalance ?? 0) + cleanAmount) * 10000) / 10000,
+        testPiBalance: round4((prev.testPiBalance ?? 0) + cleanAmount),
         walletHistory: [tx, ...(prev.walletHistory ?? [])].slice(0, 50),
       }));
 
       playRewardChime();
       if (googleUser?.uid && googleUser.emailVerified) {
         void addNotificationToFirestore(googleUser.uid, {
-          title: `+${cleanAmount} π Added`,
+          title: `+${cleanAmount} π Deposited`,
           body: tx.note,
           category: 'pi_reward',
           read: false,
         }).catch(() => {});
       }
 
-      showToast(
-        `+${cleanAmount} π`,
-        tx.note,
-        'success'
-      );
+      showToast(`+${cleanAmount} π`, tx.note, 'success');
       return true;
     },
     [googleUser?.emailVerified, googleUser?.uid, persistAndSetProfile, preferredLanguage, showToast]
   );
 
   const withdrawTestPi = useCallback(
-    async (amount: number, recipientAddress: string, note?: string): Promise<boolean> => {
-      const cleanAddress = recipientAddress.trim().slice(0, 128);
-      const cleanAmount = Math.round(amount * 10000) / 10000;
+    async (
+      amount: number,
+      recipientAddress?: string,
+      note?: string,
+      sessionToken?: string | null
+    ): Promise<boolean> => {
+      const autoHandle = piSessionRef.current?.username
+        ? `@${piSessionRef.current.username}`
+        : profile.handle && profile.handle !== 'learner'
+          ? `@${profile.handle}`
+          : '';
+      const cleanAddress = (
+        recipientAddress?.trim() ||
+        profile.piWalletAddress?.trim() ||
+        autoHandle
+      ).slice(0, 128);
+      const cleanAmount = round4(amount);
       const currentBalance = profile.testPiBalance ?? 0;
 
       if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
@@ -1818,15 +2409,15 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         return false;
       }
 
-      if (cleanAddress.length < 3) {
+      if (cleanAddress.length < 2) {
         showToast(
           translateTriOrMulti(preferredLanguage, {
-            en: 'Enter your Pi username or wallet address',
-            ar: 'أدخل اسم مستخدم Pi أو عنوان المحفظة',
-            fr: 'Entrez votre nom Pi ou adresse wallet',
-            es: 'Ingresa tu usuario Pi o dirección de billetera',
-            de: 'Gib deinen Pi-Namen oder deine Wallet-Adresse ein',
-            tr: 'Pi kullanıcı adınızı veya cüzdan adresinizi girin',
+            en: 'Sign in with Pi Network to receive your withdrawal',
+            ar: 'سجّل الدخول بحساب Pi لإرسال السحب مباشرة إلى حسابك',
+            fr: 'Connectez-vous avec Pi Network pour recevoir le retrait',
+            es: 'Inicia sesión con Pi Network para recibir tu retiro',
+            de: 'Mit Pi Network anmelden, um die Auszahlung zu erhalten',
+            tr: 'Çekim almak için Pi Network ile giriş yapın',
           }),
           undefined,
           'warning'
@@ -1838,7 +2429,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         showToast(
           translateTriOrMulti(preferredLanguage, {
             en: 'Insufficient Pi balance',
-            ar: 'رصيد Pi غير كافٍ للسحب',
+            ar: 'رصيد المحفظة غير كافٍ للسحب',
             fr: 'Solde Pi insuffisant',
             es: 'Saldo Pi insuficiente',
             de: 'Unzureichendes Pi-Guthaben',
@@ -1850,35 +2441,80 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         return false;
       }
 
+      const token =
+        sessionToken ?? piSessionRef.current?.sessionToken ?? readStoredPiSessionToken();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SkillQuest',
+      };
+      if (token) {
+        headers['X-Pi-Session'] = token;
+      }
+
       let receiptId = `pi_wd_${Date.now()}`;
+      let txid: string | undefined;
+      let a2uOnChain = false;
+      let resolvedDest = cleanAddress;
+
       try {
         const res = await fetch('/api/pi/wallet/withdraw', {
           method: 'POST',
           credentials: 'include',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'SkillQuest',
-          },
+          headers,
           body: JSON.stringify({
             amountPi: cleanAmount,
-            destination: cleanAddress,
+            destination: recipientAddress?.trim() || 'self',
           }),
         });
-        if (res.ok) {
-          const data = (await res.json()) as { receiptId?: string };
-          if (data.receiptId) receiptId = data.receiptId;
+        const data = (await res.json().catch(() => ({}))) as {
+          receiptId?: string;
+          txid?: string;
+          a2uOnChain?: boolean;
+          destination?: string;
+          error?: string;
+        };
+        if (!res.ok) {
+          showToast(
+            translateTriOrMulti(preferredLanguage, {
+              en: 'Withdrawal could not be processed',
+              ar: 'تعذّر إتمام عملية السحب',
+              fr: 'Échec du retrait',
+              es: 'No se pudo procesar el retiro',
+              de: 'Auszahlung fehlgeschlagen',
+              tr: 'Çekim işlemi başarısız',
+            }),
+            data.error || `HTTP ${res.status}`,
+            'warning'
+          );
+          return false;
         }
+        if (data.receiptId) receiptId = data.receiptId;
+        if (data.txid) txid = data.txid;
+        if (typeof data.a2uOnChain === 'boolean') a2uOnChain = data.a2uOnChain;
+        if (data.destination) resolvedDest = data.destination;
       } catch {
-        // Proceed with local + Firestore ledger sync if offline
+        showToast(
+          translateTriOrMulti(preferredLanguage, {
+            en: 'Network error during withdrawal',
+            ar: 'خطأ اتصال أثناء معالجة السحب',
+            fr: 'Erreur réseau lors du retrait',
+            es: 'Error de red durante el retiro',
+            de: 'Netzwerkfehler bei Auszahlung',
+            tr: 'Çekim sırasında ağ hatası',
+          }),
+          undefined,
+          'warning'
+        );
+        return false;
       }
 
       const defaultNote = translateTriOrMulti(preferredLanguage, {
-        en: `Pi withdrawal to ${cleanAddress}`,
-        ar: `سحب Pi إلى ${cleanAddress}`,
-        fr: `Retrait Pi vers ${cleanAddress}`,
-        es: `Retiro Pi a ${cleanAddress}`,
-        de: `Pi-Auszahlung an ${cleanAddress}`,
-        tr: `${cleanAddress} adresine Pi çekimi`,
+        en: `Pi withdrawal to ${resolvedDest}`,
+        ar: `سحب Pi إلى ${resolvedDest}`,
+        fr: `Retrait Pi vers ${resolvedDest}`,
+        es: `Retiro Pi a ${resolvedDest}`,
+        de: `Pi-Auszahlung an ${resolvedDest}`,
+        tr: `${resolvedDest} adresine Pi çekimi`,
       });
 
       const tx: WalletTransaction = {
@@ -1887,8 +2523,9 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         amountPi: cleanAmount,
         status: 'completed',
         note: (note?.trim() || defaultNote).slice(0, 160),
-        counterparty: cleanAddress,
-        txid: receiptId,
+        counterparty: resolvedDest,
+        txid: txid || receiptId,
+        a2uOnChain,
         createdAt: new Date().toISOString(),
       };
 
@@ -1899,8 +2536,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         debited = true;
         return {
           ...prev,
-          testPiBalance: Math.max(0, Math.round((bal - cleanAmount) * 10000) / 10000),
-          piWalletAddress: prev.piWalletAddress || cleanAddress,
+          testPiBalance: round4(Math.max(0, bal - cleanAmount)),
           walletHistory: [tx, ...(prev.walletHistory ?? [])].slice(0, 50),
         };
       });
@@ -1926,7 +2562,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
           de: `${cleanAmount} π ausgezahlt`,
           tr: `${cleanAmount} π çekildi`,
         }),
-        cleanAddress,
+        resolvedDest,
         'success'
       );
       return true;
@@ -1936,23 +2572,33 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       googleUser?.uid,
       persistAndSetProfile,
       preferredLanguage,
+      profile.handle,
+      profile.piWalletAddress,
       profile.testPiBalance,
       showToast,
     ]
   );
 
-  const activateMonthlySubscription = useCallback(
-    (paymentMethod: 'pi_sdk' | 'test_pi_wallet', paymentId?: string): boolean => {
-      const price = MONTHLY_SUBSCRIPTION_PRICE_PI;
-      if (paymentMethod === 'test_pi_wallet' && (profile.testPiBalance ?? 0) < price) {
+  const activateSubscriptionTier = useCallback(
+    (
+      tierId: Exclude<SubscriptionTierId, 'free'>,
+      paymentMethod: 'pi_sdk' | 'pi_wallet',
+      paymentId?: string
+    ): boolean => {
+      const spec = getSubscriptionPlan(tierId);
+      if (!spec) return false;
+      const price = spec.pricePi;
+      const planTitle = spec.titles[preferredLanguage] || spec.titles.en;
+
+      if (paymentMethod === 'pi_wallet' && (profile.testPiBalance ?? 0) < price) {
         showToast(
           translateTriOrMulti(preferredLanguage, {
-            en: `You need ${price} π in your wallet to subscribe`,
-            ar: `تحتاج إلى ${price} π في محفظتك لتفعيل الاشتراك`,
-            fr: `Solde requis : ${price} π`,
-            es: `Necesitas ${price} π en tu billetera`,
-            de: `Du benötigst ${price} π im Wallet`,
-            tr: `Abonelik için cüzdanınızda ${price} π gerekir`,
+            en: `You need ${price} π in your wallet for ${planTitle}`,
+            ar: `تحتاج إلى ${price} π في محفظتك لتفعيل ${planTitle}`,
+            fr: `Solde requis : ${price} π pour ${planTitle}`,
+            es: `Necesitas ${price} π en tu billetera para ${planTitle}`,
+            de: `Du benötigst ${price} π im Wallet für ${planTitle}`,
+            tr: `${planTitle} için cüzdanınızda ${price} π gerekir`,
           }),
           undefined,
           'warning'
@@ -1962,18 +2608,32 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
       let activated = false;
       persistAndSetProfile((prev) => {
-        if (paymentMethod === 'test_pi_wallet' && (prev.testPiBalance ?? 0) < price) {
+        if (paymentMethod === 'pi_wallet' && (prev.testPiBalance ?? 0) < price) {
           return prev;
         }
         activated = true;
         const now = Date.now();
-        const existingEnd =
-          prev.subscription?.status === 'active' ? Date.parse(prev.subscription.expiresAt) : 0;
-        const baseTime = Number.isFinite(existingEnd) && existingEnd > now ? existingEnd : now;
-        const expiresAt = new Date(baseTime + 30 * 24 * 60 * 60 * 1000).toISOString();
+        const existingSameTier =
+          prev.subscription?.status === 'active' &&
+          getEffectiveSubscriptionTier(prev.subscription) === tierId
+            ? Date.parse(prev.subscription.expiresAt)
+            : 0;
+        const baseTime =
+          Number.isFinite(existingSameTier) && existingSameTier > now ? existingSameTier : now;
+        const expiresAt = new Date(
+          baseTime + spec.durationDays * 24 * 60 * 60 * 1000
+        ).toISOString();
+
+        const planId: MonthlySubscriptionState['planId'] =
+          tierId === 'pro'
+            ? 'pro_monthly'
+            : tierId === 'growth'
+              ? 'growth_monthly'
+              : 'starter_monthly';
 
         const nextSub: MonthlySubscriptionState = {
-          planId: 'pro_monthly',
+          tierId,
+          planId,
           status: 'active',
           amountPi: price,
           startedAt: new Date(now).toISOString(),
@@ -1987,14 +2647,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
           type: 'subscription',
           amountPi: price,
           status: 'completed',
-          note: translateTriOrMulti(preferredLanguage, {
-            en: 'SkillQuest Pro Monthly Subscription (30 days · Pi)',
-            ar: 'الاشتراك الشهري SkillQuest Pro (30 يوماً · Pi)',
-            fr: 'Abonnement Mensuel SkillQuest Pro (30 j · Pi)',
-            es: 'Suscripción Mensual SkillQuest Pro (30 d · Pi)',
-            de: 'SkillQuest Pro Monatsabo (30 Tage · Pi)',
-            tr: 'SkillQuest Pro Aylık Abonelik (30 gün · Pi)',
-          }),
+          note: `${planTitle} (${spec.durationDays}d · ${price} π)`,
           paymentId: paymentId?.slice(0, 128),
           createdAt: new Date(now).toISOString(),
         };
@@ -2002,21 +2655,21 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
         return {
           ...prev,
           testPiBalance:
-            paymentMethod === 'test_pi_wallet'
-              ? Math.max(0, Math.round(((prev.testPiBalance ?? 0) - price) * 10000) / 10000)
+            paymentMethod === 'pi_wallet'
+              ? round4(Math.max(0, (prev.testPiBalance ?? 0) - price))
               : prev.testPiBalance ?? 0,
           subscription: nextSub,
           walletHistory: [subTx, ...(prev.walletHistory ?? [])].slice(0, 50),
         };
-      }, 'SkillQuest Pro Monthly Activated');
+      }, `${planTitle} Activated`);
 
       if (!activated) return false;
 
       playRewardChime();
       if (googleUser?.uid && googleUser.emailVerified) {
         void addNotificationToFirestore(googleUser.uid, {
-          title: 'SkillQuest Pro Monthly Activated',
-          body: `Active for 30 days via ${paymentMethod === 'pi_sdk' ? 'Pi Network' : 'Pi Wallet'}.`,
+          title: `${planTitle} Activated`,
+          body: `Active for ${spec.durationDays} days via ${paymentMethod === 'pi_sdk' ? 'Pi Network' : 'App Wallet'}.`,
           category: 'pi_reward',
           read: false,
         }).catch(() => {});
@@ -2024,21 +2677,14 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
       showToast(
         translateTriOrMulti(preferredLanguage, {
-          en: 'Monthly Subscription Activated!',
-          ar: 'تم تفعيل الاشتراك الشهري بنجاح!',
-          fr: 'Abonnement mensuel activé !',
-          es: '¡Suscripción mensual activada!',
-          de: 'Monatsabo aktiviert!',
-          tr: 'Aylık Abonelik Aktifleştirildi!',
+          en: `${planTitle} Activated!`,
+          ar: `تم تفعيل ${planTitle} بنجاح!`,
+          fr: `${planTitle} activé !`,
+          es: `¡${planTitle} activado!`,
+          de: `${planTitle} aktiviert!`,
+          tr: `${planTitle} Aktifleştirildi!`,
         }),
-        translateTriOrMulti(preferredLanguage, {
-          en: 'All Pro features (HD AI visuals, +25% XP boost & Streak Protection) are now unlocked.',
-          ar: 'تم فتح جميع مزايا الاشتراك: شرائح HD بالذكاء الاصطناعي وزيادة +25% XP وحماية السلسلة.',
-          fr: 'Visuels HD, +25% XP et protection de série débloqués.',
-          es: 'Visuales HD, +25% XP y protección de racha desbloqueados.',
-          de: 'HD-Visuals, +25% XP und Serienschutz sind jetzt freigeschaltet.',
-          tr: 'HD görseller, +%25 XP ve seri koruması artık açık.',
-        }),
+        spec.taglines[preferredLanguage] || spec.taglines.en,
         'success'
       );
       return true;
@@ -2078,6 +2724,14 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     );
   }, [persistAndSetProfile, preferredLanguage, showToast]);
 
+  const profileWithReconciledWeek = useMemo<LearnerProfile>(
+    () => ({
+      ...profile,
+      weeklyDays: reconciledWeeklyDays,
+    }),
+    [profile, reconciledWeeklyDays]
+  );
+
   const value = useMemo<SkillQuestContextValue>(
     () => ({
       currentView,
@@ -2087,12 +2741,16 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       selectedWalletTab,
       setSelectedWalletTab,
       exploreCategoryFilter,
-      profile,
+      profile: profileWithReconciledWeek,
       levelInfo,
       toast,
       levelUpEvent,
+      todayDateKey,
       hasClaimedDailyToday,
       hasMinedToday,
+      isMiningActive,
+      isMiningReadyToClaim,
+      miningTimeRemainingMs,
       miningYieldBreakdown,
       learningMemory,
       aiStudioLaunchIntent,
@@ -2116,29 +2774,36 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       hasCompletedOnboarding,
       markOnboardingCompleted,
       setExploreCategoryFilter,
-      resetCurrentProfile,
       enrollInPath,
       selectCurriculumAndStart,
       completeLesson,
       saveLessonSessionProgress,
       saveLessonEvaluationScore,
       linkPiAccountHandle,
+      hydratePiCloudAccount,
+      clearPiCloudAccount,
       toggleQuestRequirement,
       submitQuestProject,
       completeAssessment,
-      toggleWeeklyDay,
       claimDailyReward,
+      startMiningSession,
       claimDailyMining,
       repairMissedDay,
       claimAdBonusXp,
       remainingDailyAdBonuses,
       claimSpecialReward,
       activeSubscription,
+      effectiveSubscriptionTier,
+      isSubscribed,
       isProSubscribed,
+      canAccessLiveVoice,
+      starterSubSkillId,
+      isSubSkillAccessible,
+      isLessonAccessible,
       savePiWalletAddress,
       depositTestPi,
       withdrawTestPi,
-      activateMonthlySubscription,
+      activateSubscriptionTier,
       cancelMonthlySubscription,
       dismissLevelUp,
       dismissToast,
@@ -2151,12 +2816,16 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       selectedLessonId,
       selectedWalletTab,
       exploreCategoryFilter,
-      profile,
+      profileWithReconciledWeek,
       levelInfo,
       toast,
       levelUpEvent,
+      todayDateKey,
       hasClaimedDailyToday,
       hasMinedToday,
+      isMiningActive,
+      isMiningReadyToClaim,
+      miningTimeRemainingMs,
       miningYieldBreakdown,
       learningMemory,
       aiStudioLaunchIntent,
@@ -2177,29 +2846,36 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       removeLearningGoal,
       hasCompletedOnboarding,
       markOnboardingCompleted,
-      resetCurrentProfile,
       enrollInPath,
       selectCurriculumAndStart,
       completeLesson,
       saveLessonSessionProgress,
       saveLessonEvaluationScore,
       linkPiAccountHandle,
+      hydratePiCloudAccount,
+      clearPiCloudAccount,
       toggleQuestRequirement,
       submitQuestProject,
       completeAssessment,
-      toggleWeeklyDay,
       claimDailyReward,
+      startMiningSession,
       claimDailyMining,
       repairMissedDay,
       claimAdBonusXp,
       remainingDailyAdBonuses,
       claimSpecialReward,
       activeSubscription,
+      effectiveSubscriptionTier,
+      isSubscribed,
       isProSubscribed,
+      canAccessLiveVoice,
+      starterSubSkillId,
+      isSubSkillAccessible,
+      isLessonAccessible,
       savePiWalletAddress,
       depositTestPi,
       withdrawTestPi,
-      activateMonthlySubscription,
+      activateSubscriptionTier,
       cancelMonthlySubscription,
       dismissLevelUp,
       dismissToast,
@@ -2217,3 +2893,5 @@ export function useSkillQuest() {
   }
   return ctx;
 }
+
+export { getInitialProfile };

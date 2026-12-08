@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Circle,
   Compass,
+  Lock,
   Play,
 } from '@/src/components/ui/lucideIcons';
 import { GamificationIconContainer } from '../components/gamification/GamificationIcons';
@@ -31,7 +32,14 @@ import { getUiCopy } from '../lib/i18n';
 import { translateTriOrMulti } from '../lib/languages';
 
 export function MyLearningPage() {
-  const { profile, preferredLanguage, navigate, openSubSkillLesson } = useSkillQuest();
+  const {
+    profile,
+    preferredLanguage,
+    navigate,
+    openSubSkillLesson,
+    isLessonAccessible,
+    showToast,
+  } = useSkillQuest();
   const ui = useMemo(() => getUiCopy(preferredLanguage), [preferredLanguage]);
   const t = <T,>(map: { en: T; ar?: T; fr?: T; es?: T; de?: T; tr?: T }): T =>
     translateTriOrMulti(preferredLanguage, map);
@@ -199,14 +207,55 @@ export function MyLearningPage() {
                       })}{' '}
                       <span className="text-[#F3F4F6] font-medium">{info.nextLesson.title}</span>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => openSubSkillLesson(sub.id, info.nextLesson.id)}
-                      className="sq-btn-primary min-h-[38px] px-4 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
-                    >
-                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{ui.common.continueLearning}</span>
-                    </button>
+                    {isLessonAccessible(sub.id, sub.categoryId, info.nextLesson.order) ? (
+                      <button
+                        type="button"
+                        onClick={() => openSubSkillLesson(sub.id, info.nextLesson.id)}
+                        className="sq-btn-primary min-h-[38px] px-4 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{ui.common.continueLearning}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          showToast(
+                            t({
+                              en: 'Upgrade Required',
+                              ar: 'الترقية مطلوبة',
+                              fr: 'Mise à niveau requise',
+                              es: 'Actualización requerida',
+                              de: 'Upgrade erforderlich',
+                              tr: 'Yükseltme Gerekli',
+                            }),
+                            t({
+                              en: 'Free tier unlocks L1–L2 of your starter track. Unlock plans from 0.0569 π.',
+                              ar: 'النسخة المجانية تفتح الدرسين الأولين فقط. افتح الباقات من 0.0569 π.',
+                              fr: 'Le forfait gratuit inclut L1–L2. Débloquez dès 0.0569 π.',
+                              es: 'El nivel gratis incluye L1–L2. Desbloquea desde 0.0569 π.',
+                              de: 'Gratis enthält L1–L2. Ab 0.0569 π freischalten.',
+                              tr: 'Ücretsiz sürüm ilk 2 dersi içerir. 0.0569 π ile devam et.',
+                            }),
+                            'info'
+                          );
+                          navigate('wallet');
+                        }}
+                        className="min-h-[38px] px-4 py-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                      >
+                        <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {t({
+                            en: 'Upgrade (0.0569 π+)',
+                            ar: 'ترقية (0.0569 π+)',
+                            fr: 'Améliorer (0.0569 π+)',
+                            es: 'Mejorar (0.0569 π+)',
+                            de: 'Upgrade (0.0569 π+)',
+                            tr: 'Yükselt (0.0569 π+)',
+                          })}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 </div>
               );

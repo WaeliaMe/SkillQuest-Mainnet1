@@ -1134,6 +1134,8 @@ export const INITIAL_LEARNER_PROFILE: LearnerProfile = {
   xp: 0,
   skillTokens: 0,
   miningStreakDays: 0,
+  miningSessionStartedAt: null,
+  miningSessionEndsAt: null,
   miningPowerLevel: 1,
   tokenHistory: [],
   testPiBalance: 0,

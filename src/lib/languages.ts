@@ -89,6 +89,38 @@ export function getDefaultSpeedForLanguage(lang: LearningLanguage): 1 | 1.1 | 1.
   return getLanguageMeta(lang).defaultSpeechSpeed;
 }
 
+export type AiVoicePreset = 'Zephyr' | 'Kore' | 'Puck';
+
+export const FLUENT_AI_VOICES: { id: AiVoicePreset; label: string; arLabel: string }[] = [
+  { id: 'Zephyr', label: 'Zephyr (Fluent)', arLabel: 'Zephyr (طليق)' },
+  { id: 'Kore', label: 'Kore (Warm)', arLabel: 'Kore (دافئ)' },
+  { id: 'Puck', label: 'Puck (Crisp)', arLabel: 'Puck (واضح)' },
+];
+
+const VOICE_PREF_KEY = 'skillquest.aiVoiceName';
+
+export function getPreferredAiVoice(): AiVoicePreset {
+  if (typeof window === 'undefined') return 'Zephyr';
+  try {
+    const raw = window.localStorage.getItem(VOICE_PREF_KEY);
+    if (raw === 'Zephyr' || raw === 'Kore' || raw === 'Puck') {
+      return raw;
+    }
+  } catch {
+    // ignore storage read error
+  }
+  return 'Zephyr';
+}
+
+export function setPreferredAiVoice(voice: AiVoicePreset): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(VOICE_PREF_KEY, voice);
+  } catch {
+    // ignore storage write error
+  }
+}
+
 export function translateTriOrMulti<T>(
   language: LearningLanguage,
   map: Partial<Record<LearningLanguage, T>> & { en: T; ar?: T; fr?: T }

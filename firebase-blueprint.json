@@ -73,6 +73,14 @@
           "type": "string",
           "maxLength": 20
         },
+        "miningSessionStartedAt": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "miningSessionEndsAt": {
+          "type": "string",
+          "maxLength": 48
+        },
         "miningPowerLevel": {
           "type": "number"
         },

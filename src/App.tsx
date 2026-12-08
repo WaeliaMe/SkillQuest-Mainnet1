@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { AiAssistantChatDrawer } from './components/ai/AiAssistantChatDrawer';
 import { LevelUpOverlay } from './components/gamification/LevelUpOverlay';
 import {
   LandingTopBar,
@@ -30,12 +31,15 @@ import { LandingPage } from './pages/LandingPage';
 import { LevelsRanksPage } from './pages/LevelsRanksPage';
 import { MyLearningPage } from './pages/MyLearningPage';
 import { PortfolioPage } from './pages/PortfolioPage';
+import { PrivacyPolicyPage, TermsOfServicePage } from './pages/LegalPages';
 import { ProfilePage } from './pages/ProfilePage';
 import { QuestDetailPage } from './pages/QuestDetailPage';
 import { QuestsPage } from './pages/QuestsPage';
 import { SkillMapPage } from './pages/SkillMapPage';
 import { SubSkillDetailPage } from './pages/SubSkillDetailPage';
 import { WalletPage } from './pages/WalletPage';
+import { SkillQuestLogo } from './components/ui/SkillQuestLogo';
+import { getUiCopy } from './lib/i18n';
 
 function SkillQuestShell() {
   const {
@@ -52,6 +56,7 @@ function SkillQuestShell() {
   const { user: piUser } = usePiUser();
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [onboardingModalOpen, setOnboardingModalOpen] = useState(false);
+  const ui = getUiCopy(preferredLanguage);
 
   const handleOpenGetStarted = () => {
     if (hasCompletedOnboarding) {
@@ -61,6 +66,7 @@ function SkillQuestShell() {
     setOnboardingModalOpen(true);
   };
   const isLanding = currentView === 'landing';
+  const isLegalView = currentView === 'privacy' || currentView === 'terms';
   const hideOuterWorkspaceChrome = currentView === 'sub-skill' && isLessonTheaterActive;
   const ambientSection = mapViewToSectionBackdrop(currentView);
   const dir = preferredLanguage === 'ar' ? 'rtl' : 'ltr';
@@ -130,6 +136,10 @@ function SkillQuestShell() {
         return <AiLearningStudioPage />;
       case 'wallet':
         return <WalletPage />;
+      case 'privacy':
+        return <PrivacyPolicyPage />;
+      case 'terms':
+        return <TermsOfServicePage />;
       default:
         return (
           <LandingPage
@@ -139,6 +149,48 @@ function SkillQuestShell() {
         );
     }
   };
+
+  const quietLegalFooter = (
+    <footer className="border-t border-white/10 mt-10 py-6 px-4 md:px-6 lg:px-8">
+      <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#9CA3AF]">
+        <div className="flex items-center gap-2.5">
+          <SkillQuestLogo variant="horizontal" size="sm" />
+          <span aria-hidden="true">·</span>
+          <span>SkillQuest</span>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-5">
+          <a
+            href="/privacy"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('privacy');
+            }}
+            className={`transition-colors whitespace-nowrap ${
+              currentView === 'privacy'
+                ? 'text-[#F3F4F6] font-semibold'
+                : 'hover:text-[#F3F4F6]'
+            }`}
+          >
+            {ui.nav.privacyPolicy}
+          </a>
+          <a
+            href="/terms"
+            onClick={(e) => {
+              e.preventDefault();
+              navigate('terms');
+            }}
+            className={`transition-colors whitespace-nowrap ${
+              currentView === 'terms'
+                ? 'text-[#F3F4F6] font-semibold'
+                : 'hover:text-[#F3F4F6]'
+            }`}
+          >
+            {ui.nav.termsOfService}
+          </a>
+        </div>
+      </div>
+    </footer>
+  );
 
   const authDialog = (
     <>
@@ -163,13 +215,14 @@ function SkillQuestShell() {
     </>
   );
 
-  if (isLanding) {
+  if (isLanding || isLegalView) {
     return (
       <div dir={dir} className="relative min-h-screen sq-ambient-canvas text-[#F3F4F6] flex flex-col">
         <AmbientBackdrop />
         <div className="relative z-10 flex-1 flex flex-col">
           <LandingTopBar onGetStarted={handleOpenGetStarted} />
           <main className="flex-1">{renderView()}</main>
+          {isLegalView && quietLegalFooter}
         </div>
         {authDialog}
         <LevelUpOverlay />
@@ -198,16 +251,18 @@ function SkillQuestShell() {
       {!hideOuterWorkspaceChrome && <WorkspaceSidebar />}
       <div className="relative z-10 flex-1 min-w-0 flex flex-col">
         {!hideOuterWorkspaceChrome && <WorkspaceTopBar />}
-        <main className={`flex-1 ${hideOuterWorkspaceChrome ? 'pb-0' : 'pb-24 md:pb-12'}`}>
+        <main className={`flex-1 flex flex-col ${hideOuterWorkspaceChrome ? 'pb-0' : 'pb-24 md:pb-8'}`}>
           {sectionGroup && (
-            <div className="max-w-7xl mx-auto px-4 md:px-6 lg:px-8 pt-5 -mb-2">
+            <div className="max-w-7xl mx-auto w-full px-4 md:px-6 lg:px-8 pt-5 -mb-2">
               <WorkspaceSectionNav group={sectionGroup} />
             </div>
           )}
-          {renderView()}
+          <div className="flex-1">{renderView()}</div>
+          {!hideOuterWorkspaceChrome && quietLegalFooter}
         </main>
       </div>
       {!hideOuterWorkspaceChrome && <MobileBottomNav />}
+      {!hideOuterWorkspaceChrome && <AiAssistantChatDrawer />}
       {authDialog}
       <LevelUpOverlay />
       <ToastBanner />

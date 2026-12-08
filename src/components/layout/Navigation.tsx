@@ -246,7 +246,7 @@ function getSecondaryTools(copy: ReturnType<typeof getUiCopy>): {
 }
 
 export function WorkspaceSidebar() {
-  const { currentView, navigate, profile, levelInfo, preferredLanguage, isProSubscribed } =
+  const { currentView, navigate, profile, levelInfo, preferredLanguage, effectiveSubscriptionTier } =
     useSkillQuest();
   const { isAuthenticated } = useAuth();
   const { user: piUser } = usePiUser();
@@ -371,7 +371,13 @@ export function WorkspaceSidebar() {
           <div className="min-w-0 flex-1">
             <p className="text-xs font-semibold text-[#F3F4F6] truncate">
               {profile.displayName}
-              {isProSubscribed ? ' · PRO' : ''}
+              {effectiveSubscriptionTier === 'pro'
+                ? ' · PRO LIVE'
+                : effectiveSubscriptionTier === 'growth'
+                  ? ' · GROWTH'
+                  : effectiveSubscriptionTier === 'starter'
+                    ? ' · STARTER'
+                    : ''}
             </p>
             <p className="font-mono-num text-[11px] text-[#B6F36A] tabular-nums truncate">
               {localizedRank.label} · {profile.xp.toLocaleString()} XP
@@ -396,7 +402,7 @@ export function WorkspaceTopBar() {
     setDailyCheckInModalOpen,
   } = useSkillQuest();
   const { isAuthenticated } = useAuth();
-  const { user: piUser, piNotifications, markPiNotificationsRead } = usePiUser();
+  const { user: piUser, isSandboxMode, piNotifications, markPiNotificationsRead } = usePiUser();
   const isSignedIn = isAuthenticated || Boolean(piUser);
   const [notifOpen, setNotifOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -722,7 +728,7 @@ export function WorkspaceTopBar() {
                         <span className="flex-1 text-start truncate">{tool.label}</span>
                         {tool.id === 'wallet' && (
                           <span className="font-mono-num text-[11px] text-[#FDE68A] tabular-nums" dir="ltr">
-                            {(profile.testPiBalance ?? 0).toFixed(1)} π
+                            {Number((profile.testPiBalance ?? 0).toFixed(4))} {isSandboxMode ? 'Test-π' : 'π'}
                           </span>
                         )}
                       </button>

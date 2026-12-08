@@ -1,15 +1,14 @@
 import React, { useId, useMemo } from 'react';
 import {
-  ArrowDownLeft,
   ArrowRight,
-  ArrowUpRight,
   Check,
   Clock,
   Compass,
   Link2,
   Lock,
+  Pickaxe,
   Play,
-  PlusCircle,
+  Sparkles,
 } from '@/src/components/ui/lucideIcons';
 import { AchievementBadge } from '../components/gamification/AchievementBadge';
 import { DailyMiningCard } from '../components/gamification/DailyMiningCard';
@@ -28,7 +27,7 @@ import {
 } from '../components/ui/AssetKitPrimitives';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SectionBackdrop } from '../components/ui/SectionBackdrop';
-import { MONTHLY_SUBSCRIPTION_PRICE_PI, useSkillQuest } from '../context/SkillQuestContext';
+import { useSkillQuest } from '../context/SkillQuestContext';
 import {
   ACHIEVEMENTS,
   getLocalizedLearningPath,
@@ -39,6 +38,8 @@ import {
 import { getLocalizedCategories, normalizeCategoryId } from '../data/taxonomy';
 import { getUiCopy } from '../lib/i18n';
 import { translateTriOrMulti } from '../lib/languages';
+import { SUBSCRIPTION_PLANS } from '../lib/subscriptions';
+import { usePiUser } from '../pi/PiAuth';
 import type { LearningLanguage, SkillCategoryId, WalletTransactionType } from '../types/skillquest';
 
 export function DashboardPage() {
@@ -46,13 +47,19 @@ export function DashboardPage() {
     profile,
     levelInfo,
     navigate,
-    toggleWeeklyDay,
     hasClaimedDailyToday,
     claimDailyReward,
     setDailyCheckInModalOpen,
     preferredLanguage,
+    effectiveSubscriptionTier,
+    isSubscribed,
     isProSubscribed,
+    isMiningActive,
+    isMiningReadyToClaim,
   } = useSkillQuest();
+  const { isSandboxMode } = usePiUser();
+  const piUnit = isSandboxMode ? 'Test-π' : 'π';
+  const piName = isSandboxMode ? 'Test-Pi' : 'Pi';
 
   const ui = getUiCopy(preferredLanguage);
   const t = <T,>(map: Record<LearningLanguage, T>): T =>
@@ -186,8 +193,6 @@ export function DashboardPage() {
 
   const formatTxType = (type: WalletTransactionType) => {
     switch (type) {
-      case 'entry':
-        return t({ en: 'Entry', ar: 'إدخال', fr: 'Entrée', es: 'Ingreso', de: 'Einbuchung', tr: 'Giriş' });
       case 'deposit':
         return t({ en: 'Deposit', ar: 'إيداع', fr: 'Dépôt', es: 'Depósito', de: 'Einzahlung', tr: 'Yatırma' });
       case 'withdraw':
@@ -208,7 +213,7 @@ export function DashboardPage() {
       >
         <button
           type="button"
-          onClick={() => navigate('wallet', { walletTab: 'entry' })}
+          onClick={() => navigate('wallet', { walletTab: 'deposit' })}
           className="px-4 py-2.5 flex items-center gap-3 text-start hover:bg-white/[0.03] transition-colors"
         >
           <img
@@ -218,16 +223,16 @@ export function DashboardPage() {
             className="w-8 h-8 object-contain shrink-0 drop-shadow-[0_2px_10px_rgba(245,158,11,0.45)]"
           />
           <div className="min-w-0">
-            <p className="text-[11px] text-[#9CA3AF]">Test-π</p>
+            <p className="text-[11px] text-[#9CA3AF]">{piUnit}</p>
             <p className="font-mono-num text-sm sm:text-base font-bold text-[#F8FAFC] tabular-nums" dir="ltr">
-              {(profile.testPiBalance ?? 0).toFixed(2)}
+              {(profile.testPiBalance ?? 0).toFixed(4)}
             </p>
           </div>
         </button>
 
         <button
           type="button"
-          onClick={() => navigate('wallet', { walletTab: 'entry' })}
+          onClick={() => navigate('wallet', { walletTab: 'deposit' })}
           className="px-4 py-2.5 flex items-center gap-3 text-start hover:bg-white/[0.03] transition-colors"
         >
           <img
@@ -239,10 +244,19 @@ export function DashboardPage() {
           <div className="min-w-0">
             <p className="text-[11px] text-[#9CA3AF] flex items-center gap-1">
               <span>SQT</span>
-              <Lock className="w-2.5 h-2.5 text-amber-300" aria-hidden="true" />
+              <Pickaxe
+                className={`w-2.5 h-2.5 ${
+                  isMiningReadyToClaim
+                    ? 'text-[#B6F36A]'
+                    : isMiningActive
+                      ? 'text-[#38BDF8]'
+                      : 'text-[#A78BFA]'
+                }`}
+                aria-hidden="true"
+              />
             </p>
             <p className="font-mono-num text-sm sm:text-base font-bold text-[#E9D5FF] tabular-nums" dir="ltr">
-              {(profile.skillTokens ?? 0).toLocaleString()}
+              {(profile.skillTokens ?? 0).toFixed(4)}
             </p>
           </div>
         </button>
@@ -486,13 +500,12 @@ export function DashboardPage() {
         </div>
       </section>
 
-      {/* Full-Width Daily Check-In Streak Card */}
+      {/* Full-Width Calendar-Synced Daily Check-In Streak Card */}
       <StreakRewardsCard
         streakDays={profile.streakDays}
         weeklyDays={profile.weeklyDays}
         hasClaimedToday={hasClaimedDailyToday}
         onClaimDaily={claimDailyReward}
-        onToggleDay={toggleWeeklyDay}
       />
 
       {/* Two-Column Row 1: Daily Quest Spotlight + Mining ("تعدين") */}
@@ -510,9 +523,9 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Two-Column Row 2: Test-Pi Wallet Summary + Single Monthly Pro Subscription */}
+      {/* Two-Column Row 2: Pi Wallet Summary + 3 Micro-Subscription Plans */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Test-Pi Wallet Card matching 3D glowing Pi wallet artwork */}
+        {/* Pi Wallet Card */}
         <section className="lg:col-span-6 rounded-2xl border border-[#8B5CF6]/35 bg-gradient-to-br from-[#121330] via-[#0B1024] to-[#080B1A] p-5 sm:p-6 flex flex-col justify-between gap-5">
           <div className="flex items-center gap-4">
             <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-[#16193A]/70 border border-[#8B5CF6]/35 flex items-center justify-center shrink-0">
@@ -528,212 +541,199 @@ export function DashboardPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-display text-lg font-extrabold text-[#F8FAFC]">
                   {t({
-                    en: 'Test-Pi Wallet',
-                    ar: 'محفظة Test-Pi',
-                    fr: 'Portefeuille Test-Pi',
-                    es: 'Billetera Test-Pi',
-                    de: 'Test-Pi-Wallet',
-                    tr: 'Test-Pi Cüzdanı',
+                    en: `${piName} Wallet`,
+                    ar: `محفظة ${piName}`,
+                    fr: `Portefeuille ${piName}`,
+                    es: `Billetera ${piName}`,
+                    de: `${piName}-Wallet`,
+                    tr: `${piName} Cüzdanı`,
                   })}
                 </h2>
-                <span className="inline-flex items-center gap-1 rounded-full border border-white/15 bg-[#070B18] px-2.5 py-0.5 text-[11px] font-mono-num text-[#BAE6FD] tabular-nums" dir="ltr">
-                  <Lock className="w-3 h-3 text-amber-300" aria-hidden="true" />
-                  {(profile.skillTokens ?? 0).toLocaleString()} SQT
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#38BDF8]/35 bg-[#070B18] px-2.5 py-0.5 text-[11px] font-mono-num text-[#BAE6FD] tabular-nums" dir="ltr">
+                  <Sparkles className="w-3 h-3 text-[#38BDF8]" aria-hidden="true" />
+                  {(profile.skillTokens ?? 0).toFixed(4)} SQT
                 </span>
               </div>
               <p className="text-xs text-[#9CA3AF]">
                 {t({
-                  en: 'Enter, deposit, and withdraw Test-Pi.',
-                  ar: 'أدخل وأودع واسحب رصيد Test-Pi بسهولة.',
-                  fr: 'Entrez, déposez et retirez des Test-Pi.',
-                  es: 'Ingresa, deposita y retira Test-Pi.',
-                  de: 'Test-Pi einbuchen, einzahlen und auszahlen.',
-                  tr: 'Test-Pi girin, yatırın ve çekin.',
+                  en: `Wallet deposits & withdrawals are temporarily locked until the developer payout wallet is ready. Direct ${piName} subscription payments work normally.`,
+                  ar: `الإيداع والسحب مقفل مؤقتاً لحين تجهيز محفظة المطوّر. الدفع المباشر للاشتراكات عبر ${piName} متاح وشغّال بالكامل.`,
+                  fr: `Dépôts et retraits temporairement verrouillés. Les paiements d’abonnement ${piName} restent actifs.`,
+                  es: `Depósitos y retiros bloqueados temporalmente. Los pagos de suscripción ${piName} están activos.`,
+                  de: `Ein- und Auszahlungen vorübergehend gesperrt. Direkte ${piName}-Abozahlungen aktiv.`,
+                  tr: `Yatırma ve çekme geçici olarak kilitli. Doğrudan ${piName} abonelik ödemeleri aktif.`,
                 })}
               </p>
               <div className="flex items-baseline gap-2 pt-1" dir="ltr">
                 <span className="font-display text-3xl sm:text-4xl font-extrabold text-[#F8FAFC] tabular-nums">
-                  {(profile.testPiBalance ?? 0).toLocaleString(undefined, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
+                  {(profile.testPiBalance ?? 0).toFixed(4)}
                 </span>
-                <span className="font-mono-num text-sm sm:text-base font-bold text-[#FBBF24]">Test-π</span>
+                <span className="font-mono-num text-sm sm:text-base font-bold text-[#FBBF24]">{piUnit}</span>
               </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
-            <button
-              type="button"
-              onClick={() => navigate('wallet', { walletTab: 'entry' })}
-              className="sq-btn-lime min-h-[42px] px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <PlusCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>
-                {t({
-                  en: 'Enter',
-                  ar: 'إدخال',
-                  fr: 'Entrer',
-                  es: 'Ingresar',
-                  de: 'Eingeben',
-                  tr: 'Gir',
-                })}
-              </span>
-            </button>
+          <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => navigate('wallet', { walletTab: 'deposit' })}
-              className="min-h-[42px] px-3 rounded-xl border border-white/15 bg-[#070B18] hover:border-[#38BDF8]/55 text-xs font-semibold text-[#F3F4F6] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              className="min-h-[42px] px-3 rounded-xl border border-amber-400/25 bg-[#070B18]/85 hover:border-amber-400/50 text-xs font-semibold text-[#D1D5DB] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <ArrowDownLeft className="w-4 h-4 text-[#9CA3AF] shrink-0" aria-hidden="true" />
+              <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
               <span>
                 {t({
-                  en: 'Deposit',
-                  ar: 'إيداع',
-                  fr: 'Dépôt',
-                  es: 'Depósito',
-                  de: 'Einzahlen',
-                  tr: 'Yatır',
+                  en: `Deposit ${piUnit} (Locked)`,
+                  ar: `إيداع ${piUnit} (مقفل)`,
+                  fr: `Dépôt ${piUnit} (Bloqué)`,
+                  es: `Depósito ${piUnit} (Pausado)`,
+                  de: `Einzahlung (Gesperrt)`,
+                  tr: `Yatır (Kilitli)`,
                 })}
               </span>
             </button>
             <button
               type="button"
               onClick={() => navigate('wallet', { walletTab: 'withdraw' })}
-              className="min-h-[42px] px-3 rounded-xl border border-white/15 bg-[#070B18] hover:border-[#F59E0B]/55 text-xs font-semibold text-[#F3F4F6] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
+              className="min-h-[42px] px-3 rounded-xl border border-amber-400/25 bg-[#070B18]/85 hover:border-amber-400/50 text-xs font-semibold text-[#D1D5DB] inline-flex items-center justify-center gap-1.5 whitespace-nowrap transition-colors"
             >
-              <ArrowUpRight className="w-4 h-4 text-[#9CA3AF] shrink-0" aria-hidden="true" />
+              <Lock className="w-3.5 h-3.5 text-amber-300 shrink-0" aria-hidden="true" />
               <span>
                 {t({
-                  en: 'Withdraw',
-                  ar: 'سحب',
-                  fr: 'Retrait',
-                  es: 'Retirar',
-                  de: 'Auszahlen',
-                  tr: 'Çek',
+                  en: 'Withdraw (Locked)',
+                  ar: 'السحب (مقفل)',
+                  fr: 'Retrait (Bloqué)',
+                  es: 'Retirar (Pausado)',
+                  de: 'Auszahlen (Gesperrt)',
+                  tr: 'Çekim (Kilitli)',
                 })}
               </span>
             </button>
           </div>
         </section>
 
-        {/* Single Monthly Subscription Plan Card matching reference */}
+        {/* 3 Micro-Subscription Tiers Preview Card */}
         <section className="lg:col-span-6 rounded-2xl border border-[#8B5CF6]/45 bg-gradient-to-br from-[#17183B] via-[#10132E] to-[#090D1F] p-5 sm:p-6 flex flex-col justify-between gap-4">
-          <div className="flex items-center justify-center sm:justify-start gap-2.5">
-            <img
-              src={AISTUDIO_ASSET_PATHS.crown}
-              alt=""
-              aria-hidden="true"
-              className="w-7 h-7 object-contain drop-shadow-[0_4px_10px_rgba(251,191,36,0.5)] shrink-0"
-            />
-            <h2 className="font-display text-lg font-extrabold text-[#F8FAFC] truncate">
-              SkillQuest Pro Monthly
-            </h2>
-            {isProSubscribed && (
-              <span className="rounded-full border border-[#B6F36A]/50 bg-[#B6F36A]/15 px-2.5 py-0.5 text-[10px] font-bold text-[#B6F36A]">
-                PRO
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src={AISTUDIO_ASSET_PATHS.crown}
+                alt=""
+                aria-hidden="true"
+                className="w-7 h-7 object-contain drop-shadow-[0_4px_10px_rgba(251,191,36,0.5)] shrink-0"
+              />
+              <h2 className="font-display text-lg font-extrabold text-[#F8FAFC] truncate">
+                {t({
+                  en: 'Monthly Pioneer Plans',
+                  ar: 'الباقات الشهرية للرواد',
+                  fr: 'Plans Mensuels Pionniers',
+                  es: 'Planes Mensuales Pionero',
+                  de: 'Monatliche Pionier-Pläne',
+                  tr: 'Aylık Öncü Paketleri',
+                })}
+              </h2>
+            </div>
+            {isSubscribed && (
+              <span className="rounded-full border border-[#B6F36A]/50 bg-[#B6F36A]/15 px-2.5 py-0.5 text-[10px] font-bold text-[#B6F36A] uppercase shrink-0">
+                {isProSubscribed
+                  ? 'PRO LIVE'
+                  : effectiveSubscriptionTier === 'growth'
+                    ? 'GROWTH'
+                    : 'STARTER'}
               </span>
             )}
           </div>
 
-          <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-            <div className="rounded-2xl border border-[#8B5CF6]/50 bg-[#1B1942]/80 px-4 py-3 text-center shrink-0 sm:min-w-[136px]">
-              <p className="font-display text-lg font-extrabold text-[#F8FAFC] tabular-nums" dir="ltr">
-                {MONTHLY_SUBSCRIPTION_PRICE_PI} Test-π
-              </p>
-              <p className="text-[11px] text-[#C4B5FD]">
-                {t({
-                  en: 'per 30 Days',
-                  ar: 'كل 30 يوماً',
-                  fr: 'par 30 jours',
-                  es: 'por 30 días',
-                  de: 'pro 30 Tage',
-                  tr: '30 günde bir',
-                })}
-              </p>
-            </div>
-
-            <ul className="space-y-1.5 text-xs text-[#E5E7EB] flex-1 min-w-0">
-              <li className="flex items-start gap-2">
-                <span className="w-4 h-4 rounded-full bg-[#B6F36A] text-[#070B18] inline-flex items-center justify-center shrink-0 mt-0.5">
-                  <Check className="w-3 h-3" strokeWidth={3} aria-hidden="true" />
-                </span>
-                <span>
-                  {t({
-                    en: '+25% Bonus XP on lessons & check-ins',
-                    ar: 'زيادة تلقائية 25%+ في XP للدروس والتسجيل اليومي',
-                    fr: '+25% de bonus XP sur leçons et présences',
-                    es: '+25% de XP extra en lecciones y registros',
-                    de: '+25% Bonus-XP auf Lektionen & Check-ins',
-                    tr: 'Derslerde ve günlük girişlerde +%25 XP',
-                  })}
-                </span>
-              </li>
-              <li className="flex items-start gap-2">
-                <span className="w-4 h-4 rounded-full bg-[#B6F36A] text-[#070B18] inline-flex items-center justify-center shrink-0 mt-0.5">
-                  <Check className="w-3 h-3" strokeWidth={3} aria-hidden="true" />
-                </span>
-                <span>
-                  {t({
-                    en: 'HD AI lesson visuals & interactive theater',
-                    ar: 'شرائح شرح عالية الدقة (HD) وتدريس تفاعلي',
-                    fr: 'Visuels IA HD et studio interactif',
-                    es: 'Diapositivas IA HD y teatro interactivo',
-                    de: 'HD-KI-Visuals & interaktives Studio',
-                    tr: 'HD yapay zeka ders görselleri ve stüdyo',
-                  })}
-                </span>
-              </li>
-              <li className="flex items-start gap-2">
-                <span className="w-4 h-4 rounded-full bg-[#B6F36A] text-[#070B18] inline-flex items-center justify-center shrink-0 mt-0.5">
-                  <Check className="w-3 h-3" strokeWidth={3} aria-hidden="true" />
-                </span>
-                <span>
-                  {t({
-                    en: 'Pro supporter distinction & streak shield',
-                    ar: 'شارة الداعم المحترف وحماية سلسلة الأيام',
-                    fr: 'Statut Pro et protection de série',
-                    es: 'Distinción Pro y escudo de racha',
-                    de: 'Pro-Status & Serienschutz',
-                    tr: 'Pro rozeti ve seri koruması',
-                  })}
-                </span>
-              </li>
-            </ul>
+          <div className="grid grid-cols-3 gap-2">
+            {SUBSCRIPTION_PLANS.map((plan) => {
+              const isCurrent = effectiveSubscriptionTier === plan.id;
+              return (
+                <button
+                  key={plan.id}
+                  type="button"
+                  onClick={() => navigate('wallet')}
+                  className={`rounded-xl border px-2.5 py-2.5 text-center transition-colors ${
+                    isCurrent
+                      ? 'border-[#B6F36A] bg-[#B6F36A]/12'
+                      : plan.popular
+                        ? 'border-[#8B5CF6]/65 bg-[#1B1942]/90 hover:border-[#A78BFA]'
+                        : 'border-white/12 bg-[#080C1B]/80 hover:border-[#38BDF8]/55'
+                  }`}
+                >
+                  <p className="text-[10px] font-bold uppercase tracking-wide text-[#CBD5E1] truncate">
+                    {plan.id === 'pro' ? 'Pro Live' : plan.id === 'growth' ? 'Growth' : 'Starter'}
+                  </p>
+                  <p className="font-display text-sm sm:text-base font-extrabold text-[#FBBF24] tabular-nums mt-0.5" dir="ltr">
+                    {plan.pricePi} {piUnit}
+                  </p>
+                  <p className="text-[10px] text-[#9CA3AF] truncate mt-0.5">
+                    +{plan.miningBoostPercent}% SQT
+                  </p>
+                </button>
+              );
+            })}
           </div>
+
+          <ul className="space-y-1.5 text-xs text-[#E5E7EB]">
+            <li className="flex items-start gap-2">
+              <span className="w-4 h-4 rounded-full bg-[#B6F36A] text-[#070B18] inline-flex items-center justify-center shrink-0 mt-0.5">
+                <Check className="w-3 h-3" strokeWidth={3} aria-hidden="true" />
+              </span>
+              <span>
+                {t({
+                  en: 'Unlock full courses beyond your 2 free starter lessons',
+                  ar: 'فتح الكورسات والمسارات الـ10 بالكامل بعد الدرسين المجانيين',
+                  fr: 'Débloquez tous les cours au-delà des 2 leçons gratuites',
+                  es: 'Desbloquea todos los cursos más allá de tus 2 lecciones gratis',
+                  de: 'Schalte alle Kurse über die 2 kostenlosen Lektionen hinaus frei',
+                  tr: '2 ücretsiz dersten sonraki tüm kursların ve parkurların kilidini aç',
+                })}
+              </span>
+            </li>
+            <li className="flex items-start gap-2">
+              <span className="w-4 h-4 rounded-full bg-[#B6F36A] text-[#070B18] inline-flex items-center justify-center shrink-0 mt-0.5">
+                <Check className="w-3 h-3" strokeWidth={3} aria-hidden="true" />
+              </span>
+              <span>
+                {t({
+                  en: 'Real-Time Live Voice AI Tutor & HD AI slides on Pro Live (0.314 π)',
+                  ar: 'تحدث صوتي حي ومباشر مع المعلم الذكي وشرائح HD في باقة 0.314 π',
+                  fr: 'Tuteur vocal IA en direct et visuels HD avec Pro Live (0.314 π)',
+                  es: 'Tutor de voz IA en vivo y diapositivas HD en Pro Live (0.314 π)',
+                  de: 'Echtzeit-Sprachtutor & HD-Folien im Pro-Live-Plan (0.314 π)',
+                  tr: 'Pro Live (0.314 π) ile canlı sesli YZ öğretmen ve HD slaytlar',
+                })}
+              </span>
+            </li>
+          </ul>
 
           <button
             type="button"
             onClick={() => navigate('wallet')}
             className={`w-full min-h-[44px] px-4 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 transition-colors ${
-              isProSubscribed
+              isSubscribed
                 ? 'border border-[#B6F36A]/50 bg-[#B6F36A]/15 text-[#B6F36A] hover:bg-[#B6F36A]/22'
                 : 'bg-gradient-to-r from-[#FBBF24] via-[#F59E0B] to-[#FBBF24] hover:brightness-110 text-[#070B18] shadow-[0_6px_22px_rgba(245,158,11,0.35)]'
             }`}
           >
             <Link2 className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>
-              {isProSubscribed
+              {isSubscribed
                 ? t({
-                    en: 'Manage Pro Monthly Plan',
-                    ar: 'إدارة الاشتراك الشهري النشط',
-                    fr: 'Gérer l’abonnement Pro',
-                    es: 'Administrar Plan Pro',
-                    de: 'Pro-Abo verwalten',
-                    tr: 'Pro Aboneliği Yönet',
+                    en: 'Manage Monthly Plan & Upgrades',
+                    ar: 'إدارة أو ترقية الباقة الشهرية',
+                    fr: 'Gérer ou améliorer mon forfait',
+                    es: 'Administrar o mejorar plan',
+                    de: 'Monatsplan verwalten / upgraden',
+                    tr: 'Aboneliği Yönet / Yükselt',
                   })
                 : t({
-                    en: 'Subscribe Monthly',
-                    ar: 'اشترك شهرياً الآن',
-                    fr: 'S’abonner mensuellement',
-                    es: 'Suscribirse al mes',
-                    de: 'Monatsabo starten',
-                    tr: 'Aylık Abone Ol',
+                    en: `Explore Plans (${SUBSCRIPTION_PLANS[0].pricePi}–${SUBSCRIPTION_PLANS[2].pricePi} ${piUnit})`,
+                    ar: `اشترك أو قارن الباقات (${SUBSCRIPTION_PLANS[0].pricePi}–${SUBSCRIPTION_PLANS[2].pricePi} ${piUnit})`,
+                    fr: `Voir les plans (${SUBSCRIPTION_PLANS[0].pricePi}–${SUBSCRIPTION_PLANS[2].pricePi} ${piUnit})`,
+                    es: `Ver planes (${SUBSCRIPTION_PLANS[0].pricePi}–${SUBSCRIPTION_PLANS[2].pricePi} ${piUnit})`,
+                    de: `Pläne ansehen (${SUBSCRIPTION_PLANS[0].pricePi}–${SUBSCRIPTION_PLANS[2].pricePi} ${piUnit})`,
+                    tr: `Paketleri Gör (${SUBSCRIPTION_PLANS[0].pricePi}–${SUBSCRIPTION_PLANS[2].pricePi} ${piUnit})`,
                   })}
-            </span>
-            <span dir="ltr" className="font-mono-num">
-              ({MONTHLY_SUBSCRIPTION_PRICE_PI} Test-π)
             </span>
           </button>
         </section>
@@ -858,7 +858,7 @@ export function DashboardPage() {
               <Clock className="w-4 h-4 text-[#C4B5FD] shrink-0" aria-hidden="true" />
               <span>
                 {t({
-                  en: 'Test-Pi Wallet History',
+                  en: `${piName} Wallet History`,
                   ar: 'سجل عمليات المحفظة',
                   fr: 'Historique du portefeuille',
                   es: 'Historial de billetera',
@@ -904,12 +904,12 @@ export function DashboardPage() {
               </p>
               <p className="text-xs text-[#9CA3AF] max-w-xs leading-relaxed">
                 {t({
-                  en: 'Your deposits, withdrawals, and entries will appear here.',
-                  ar: 'ستظهر هنا جميع عمليات الإيداع والسحب والإدخال الخاصة بك.',
-                  fr: 'Vos dépôts, retraits et entrées apparaîtront ici.',
-                  es: 'Tus depósitos, retiros e ingresos aparecerán aquí.',
-                  de: 'Deine Einzahlungen, Auszahlungen und Buchungen erscheinen hier.',
-                  tr: 'Yatırma, çekme ve giriş işlemleriniz burada görünecek.',
+                  en: 'Your verified deposits, plans, and withdrawals will appear here.',
+                  ar: 'ستظهر هنا جميع عمليات الإيداع والاشتراكات والسحب الموثقة الخاصة بك.',
+                  fr: 'Vos dépôts, abonnements et retraits apparaîtront ici.',
+                  es: 'Tus depósitos, planes y retiros aparecerán aquí.',
+                  de: 'Deine Einzahlungen, Pläne und Auszahlungen erscheinen hier.',
+                  tr: 'Yatırma, abonelik ve çekme işlemleriniz burada görünecek.',
                 })}
               </p>
             </div>
@@ -917,8 +917,7 @@ export function DashboardPage() {
             <div className="flex-1 flex flex-col justify-between gap-3">
               <div className="divide-y divide-white/10">
                 {walletHistory.slice(0, 4).map((tx) => {
-                  const isCredit =
-                    tx.type === 'entry' || tx.type === 'deposit' || tx.type === 'refund';
+                  const isCredit = tx.type === 'deposit' || tx.type === 'refund';
                   return (
                     <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
                       <div className="min-w-0">
@@ -934,7 +933,7 @@ export function DashboardPage() {
                         }`}
                       >
                         {isCredit ? '+' : '-'}
-                        {tx.amountPi} Test-π
+                        {Number(tx.amountPi).toFixed(4)} {piUnit}
                       </span>
                     </div>
                   );

@@ -138,6 +138,7 @@ interface PiAuthContextValue {
     amount: number;
     memo: string;
     benefit: PiBenefitType;
+    metadata?: Record<string, unknown>;
   }) => Promise<PiPaymentResult>;
   markPiNotificationsRead: () => void;
   pushPiNotification: (
@@ -145,6 +146,7 @@ interface PiAuthContextValue {
     body: string,
     category?: PiNotificationItem['category']
   ) => void;
+  sessionToken: string | null;
 }
 
 const PiAuthContext = createContext<PiAuthContextValue | null>(null);
@@ -173,6 +175,7 @@ function detectSandboxMode(): boolean {
 const PI_SANDBOX_ENABLED = detectSandboxMode();
 const PI_NOTIF_STORAGE_KEY = 'skillquest_pi_notifications_v1';
 const PI_USER_CACHE_KEY = 'skillquest_pi_verified_user_v1';
+const PI_SESSION_TOKEN_KEY = 'sq_pi_session_token_v1';
 const PI_OAUTH_STATE_KEY = 'sq_pi_oauth_state_v1';
 const PI_OAUTH_RETURN_KEY = 'sq_pi_oauth_return_v1';
 const RETIRED_PI_OAUTH_CLIENT_ID = 'bA4pH6uV7NrotsZNBbT4FOeXgRAs5M_A5-EQkecF29o';
@@ -183,6 +186,28 @@ const PI_OAUTH_CLIENT_ID =
     : '1aSEkPcVfFevlRcfJB1kVO-j2HhXwQGM946FzvoZF2k';
 let sdkInitialized = false;
 let sdkLoadPromise: Promise<PiSdk> | null = null;
+
+function readStoredPiSessionToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(PI_SESSION_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredPiSessionToken(token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) {
+      window.localStorage.setItem(PI_SESSION_TOKEN_KEY, token);
+    } else {
+      window.localStorage.removeItem(PI_SESSION_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage issues
+  }
+}
 
 function readCachedPiUser(): PiUser | null {
   if (typeof window === 'undefined') return null;
@@ -328,7 +353,7 @@ function loadPiSdk(): Promise<PiSdk> {
       } else {
         fail('Could not load Pi SDK script.');
       }
-    }, 8000);
+    }, 4500);
 
     const existing = document.querySelector<HTMLScriptElement>(
       'script[src="https://sdk.minepi.com/pi-sdk.js"]'
@@ -356,8 +381,15 @@ function loadPiSdk(): Promise<PiSdk> {
 }
 
 export function PiAuthProvider({ children }: { children: React.ReactNode }) {
-  const { preferredLanguage, showToast, linkPiAccountHandle } = useSkillQuest();
+  const {
+    preferredLanguage,
+    showToast,
+    linkPiAccountHandle,
+    hydratePiCloudAccount,
+    clearPiCloudAccount,
+  } = useSkillQuest();
   const [user, setUser] = useState<PiUser | null>(() => readCachedPiUser());
+  const [sessionToken, setSessionToken] = useState<string | null>(() => readStoredPiSessionToken());
   const [busy, setBusy] = useState(false);
   const [adBusy, setAdBusy] = useState(false);
   const [paymentBusy, setPaymentBusy] = useState(false);
@@ -451,7 +483,9 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
 
-    const verifyPiAccessToken = async (accessToken: string): Promise<PiUser> => {
+    const verifyPiAccessToken = async (
+      accessToken: string
+    ): Promise<{ user: PiUser; sessionToken: string | null }> => {
       const verifyRes = await fetch('/api/pi/verify', {
         method: 'POST',
         credentials: 'include',
@@ -463,6 +497,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       });
 
       const body = (await verifyRes.json().catch(() => ({}))) as Partial<PiUser> & {
+        sessionToken?: string;
         error?: string;
       };
 
@@ -472,9 +507,17 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
+      const token = typeof body.sessionToken === 'string' && body.sessionToken ? body.sessionToken : null;
+      if (token) {
+        writeStoredPiSessionToken(token);
+      }
+
       return {
-        uid: body.uid,
-        username: body.username,
+        user: {
+          uid: body.uid,
+          username: body.username,
+        },
+        sessionToken: token,
       };
     };
 
@@ -543,11 +586,13 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       cleanUrl();
       if (active) setBusy(true);
       try {
-        const verifiedUser = await verifyPiAccessToken(accessToken);
+        const verified = await verifyPiAccessToken(accessToken);
         if (!active) return true;
-        setUser(verifiedUser);
-        writeCachedPiUser(verifiedUser);
-        linkPiAccountHandle(verifiedUser.username);
+        setUser(verified.user);
+        setSessionToken(verified.sessionToken);
+        writeCachedPiUser(verified.user);
+        linkPiAccountHandle(verified.user.username);
+        void hydratePiCloudAccount(verified.user, verified.sessionToken);
         const title = translateTriOrMulti(preferredLanguage, {
           en: 'Connected with Pi Network',
           ar: 'تم الاتصال بشبكة Pi',
@@ -556,16 +601,16 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
           de: 'Mit Pi Network verbunden',
           tr: 'Pi Network ile bağlanıldı',
         });
-        showToast(title, `@${verifiedUser.username}`, 'success');
+        showToast(title, `@${verified.user.username}`, 'success');
         pushPiNotification(
           title,
           translateTriOrMulti(preferredLanguage, {
-            en: `Signed in via Pi Sign-In as @${verifiedUser.username}.`,
-            ar: `تم تسجيل الدخول عبر Pi Sign-In بالحساب @${verifiedUser.username}.`,
-            fr: `Connecté via Pi Sign-In en tant que @${verifiedUser.username}.`,
-            es: `Conectado mediante Pi Sign-In como @${verifiedUser.username}.`,
-            de: `Über Pi Sign-In als @${verifiedUser.username} angemeldet.`,
-            tr: `Pi Sign-In ile @${verifiedUser.username} olarak giriş yapıldı.`,
+            en: `Signed in via Pi Sign-In as @${verified.user.username}.`,
+            ar: `تم تسجيل الدخول عبر Pi Sign-In بالحساب @${verified.user.username}.`,
+            fr: `Connecté via Pi Sign-In en tant que @${verified.user.username}.`,
+            es: `Conectado mediante Pi Sign-In como @${verified.user.username}.`,
+            de: `Über Pi Sign-In als @${verified.user.username} angemeldet.`,
+            tr: `Pi Sign-In ile @${verified.user.username} olarak giriş yapıldı.`,
           }),
           'system'
         );
@@ -585,10 +630,16 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       const handledCallback = await handleOAuthCallbackIfPresent();
       if (handledCallback || !active) return;
 
+      const cachedToken = readStoredPiSessionToken();
       try {
+        const headers: Record<string, string> = {};
+        if (cachedToken) {
+          headers['X-Pi-Session'] = cachedToken;
+        }
         const res = await fetch('/api/pi/status', {
           method: 'GET',
           credentials: 'include',
+          headers,
         });
         if (!res.ok || !active) return;
         const payload = (await res.json()) as {
@@ -602,11 +653,13 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
           setUser(payload.user);
           writeCachedPiUser(payload.user);
           linkPiAccountHandle(payload.user.username);
+          void hydratePiCloudAccount(payload.user, cachedToken);
         } else if (active) {
           const cached = readCachedPiUser();
           if (cached) {
             setUser(cached);
             linkPiAccountHandle(cached.username);
+            void hydratePiCloudAccount(cached, cachedToken);
           }
         }
       } catch {
@@ -637,7 +690,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [linkPiAccountHandle, preferredLanguage, pushPiNotification, showToast]);
+  }, [hydratePiCloudAccount, linkPiAccountHandle, preferredLanguage, pushPiNotification, showToast]);
 
   const startOAuthImplicitSignIn = useCallback((): boolean => {
     if (typeof window === 'undefined' || !PI_OAUTH_CLIENT_ID) return false;
@@ -671,18 +724,64 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
     return true;
   }, [preferredLanguage, showToast]);
 
+  const runWithTimeout = useCallback(async <T,>(promise: Promise<T>, ms: number, timeoutMsg: string): Promise<T> => {
+    let timer: number | undefined;
+    try {
+      return await Promise.race([
+        promise,
+        new Promise<T>((_, reject) => {
+          timer = window.setTimeout(() => reject(new Error(timeoutMsg)), ms);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) window.clearTimeout(timer);
+    }
+  }, []);
+
+  const detectPiNativeRuntime = useCallback(
+    async (pi: PiSdk): Promise<boolean> => {
+      if (isPiBrowserOrSandboxHost() || nativeFeatures.length > 0) {
+        return true;
+      }
+      if (typeof pi.nativeFeaturesList === 'function') {
+        try {
+          const features = await runWithTimeout(
+            pi.nativeFeaturesList(),
+            1600,
+            'Pi native bridge unavailable outside Pi Browser.'
+          );
+          if (Array.isArray(features)) {
+            if (features.length > 0) {
+              setNativeFeatures(features);
+            }
+            return true;
+          }
+        } catch {
+          // Outside Pi Browser native bridge
+        }
+      }
+      return false;
+    },
+    [nativeFeatures.length, runWithTimeout]
+  );
+
   const signIn = useCallback(async (): Promise<PiUser | null> => {
     setBusy(true);
     setError(null);
     try {
-      const inPiEnv = isPiBrowserOrSandboxHost() || nativeFeatures.length > 0;
-      if (!inPiEnv) {
+      let pi: PiSdk | null = null;
+      try {
+        pi = await loadPiSdk();
+        setPiSdkAvailable(true);
+      } catch {
+        pi = null;
+      }
+
+      const inPiRuntime = pi ? await detectPiNativeRuntime(pi) : false;
+      if (!pi || !inPiRuntime) {
         startOAuthImplicitSignIn();
         return null;
       }
-
-      const pi = await loadPiSdk();
-      setPiSdkAvailable(true);
 
       let authRes;
       let grantedPayments = false;
@@ -696,7 +795,11 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       };
 
       try {
-        authRes = await pi.authenticate(['username', 'payments'], handleIncompletePayment);
+        authRes = await runWithTimeout(
+          pi.authenticate(['username', 'payments'], handleIncompletePayment),
+          25_000,
+          'Pi authentication timed out.'
+        );
         grantedPayments = true;
       } catch (scopeErr) {
         const rawMsg = extractErrMsg(scopeErr);
@@ -704,6 +807,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         const userCancelled =
           scopeMsg.includes('cancel') || scopeMsg.includes('denied') || scopeMsg.includes('declined');
         if (
+          !isPiBrowserOrSandboxHost() &&
           (scopeMsg.includes('pi browser') || scopeMsg.includes('outside') || scopeMsg.includes('timeout')) &&
           typeof window !== 'undefined' &&
           window.self === window.top
@@ -713,7 +817,11 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         }
         if (!userCancelled) {
           try {
-            authRes = await pi.authenticate(['username'], handleIncompletePayment);
+            authRes = await runWithTimeout(
+              pi.authenticate(['username'], handleIncompletePayment),
+              20_000,
+              'Pi authentication timed out.'
+            );
           } catch (fallbackErr) {
             throw fallbackErr instanceof Error
               ? fallbackErr
@@ -740,6 +848,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       });
 
       const body = (await verifyRes.json().catch(() => ({}))) as Partial<PiUser> & {
+        sessionToken?: string;
         error?: string;
       };
 
@@ -749,6 +858,13 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
+      const verifiedToken =
+        typeof body.sessionToken === 'string' && body.sessionToken ? body.sessionToken : null;
+      if (verifiedToken) {
+        writeStoredPiSessionToken(verifiedToken);
+        setSessionToken(verifiedToken);
+      }
+
       const verifiedUser: PiUser = {
         uid: body.uid,
         username: body.username,
@@ -756,6 +872,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       setUser(verifiedUser);
       writeCachedPiUser(verifiedUser);
       linkPiAccountHandle(verifiedUser.username);
+      void hydratePiCloudAccount(verifiedUser, verifiedToken);
 
       const title = translateTriOrMulti(preferredLanguage, {
         en: 'Connected with Pi Network',
@@ -794,11 +911,13 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       setBusy(false);
     }
   }, [
+    detectPiNativeRuntime,
     handleIncompletePayment,
+    hydratePiCloudAccount,
     linkPiAccountHandle,
-    nativeFeatures.length,
     preferredLanguage,
     pushPiNotification,
+    runWithTimeout,
     showToast,
     startOAuthImplicitSignIn,
   ]);
@@ -819,53 +938,15 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       sdkUserAuthedRef.current = false;
       sdkPaymentsAuthedRef.current = false;
       writeCachedPiUser(null);
+      writeStoredPiSessionToken(null);
+      setSessionToken(null);
       setUser(null);
       setError(null);
+      clearPiCloudAccount();
       setBusy(false);
       showToast('Pi Session Ended', 'Your Pi Network session has been disconnected.', 'info');
     }
-  }, [showToast]);
-
-  const runWithTimeout = useCallback(async <T,>(promise: Promise<T>, ms: number, timeoutMsg: string): Promise<T> => {
-    let timer: number | undefined;
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<T>((_, reject) => {
-          timer = window.setTimeout(() => reject(new Error(timeoutMsg)), ms);
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) window.clearTimeout(timer);
-    }
-  }, []);
-
-  const detectPiNativeRuntime = useCallback(
-    async (pi: PiSdk): Promise<boolean> => {
-      if (isPiBrowserOrSandboxHost() || nativeFeatures.length > 0) {
-        return true;
-      }
-      if (typeof pi.nativeFeaturesList === 'function') {
-        try {
-          const features = await runWithTimeout(
-            pi.nativeFeaturesList(),
-            2500,
-            'Pi native bridge unavailable outside Pi Browser.'
-          );
-          if (Array.isArray(features)) {
-            if (features.length > 0) {
-              setNativeFeatures(features);
-            }
-            return true;
-          }
-        } catch {
-          // Outside Pi Browser native bridge
-        }
-      }
-      return false;
-    },
-    [nativeFeatures.length, runWithTimeout]
-  );
+  }, [clearPiCloudAccount, showToast]);
 
   const ensureSdkAuthenticatedForAds = useCallback(
     async (pi: PiSdk): Promise<boolean> => {
@@ -887,12 +968,19 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
             },
             body: JSON.stringify({ accessToken: authRes.accessToken }),
           });
-          const body = (await verifyRes.json().catch(() => ({}))) as Partial<PiUser>;
+          const body = (await verifyRes.json().catch(() => ({}))) as Partial<PiUser> & {
+            sessionToken?: string;
+          };
           if (verifyRes.ok && body.uid && body.username) {
+            if (typeof body.sessionToken === 'string' && body.sessionToken) {
+              writeStoredPiSessionToken(body.sessionToken);
+              setSessionToken(body.sessionToken);
+            }
             const verifiedUser = { uid: body.uid, username: body.username };
             setUser(verifiedUser);
             writeCachedPiUser(verifiedUser);
             linkPiAccountHandle(verifiedUser.username);
+            void hydratePiCloudAccount(verifiedUser, body.sessionToken ?? readStoredPiSessionToken());
           }
         }
         return true;
@@ -900,7 +988,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         return false;
       }
     },
-    [handleIncompletePayment, linkPiAccountHandle, runWithTimeout, user]
+    [handleIncompletePayment, hydratePiCloudAccount, linkPiAccountHandle, runWithTimeout, user]
   );
 
   const formatAdsUnsupportedReason = useCallback(() => {
@@ -1299,10 +1387,12 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       amount,
       memo,
       benefit,
+      metadata,
     }: {
       amount: number;
       memo: string;
       benefit: PiBenefitType;
+      metadata?: Record<string, unknown>;
     }): Promise<PiPaymentResult> => {
       setPaymentBusy(true);
       try {
@@ -1338,12 +1428,19 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
                 },
                 body: JSON.stringify({ accessToken: authRes.accessToken }),
               });
-              const body = (await verifyRes.json().catch(() => ({}))) as Partial<PiUser>;
+              const body = (await verifyRes.json().catch(() => ({}))) as Partial<PiUser> & {
+                sessionToken?: string;
+              };
               if (verifyRes.ok && body.uid && body.username) {
+                if (typeof body.sessionToken === 'string' && body.sessionToken) {
+                  writeStoredPiSessionToken(body.sessionToken);
+                  setSessionToken(body.sessionToken);
+                }
                 activeUser = { uid: body.uid, username: body.username };
                 setUser(activeUser);
                 writeCachedPiUser(activeUser);
                 linkPiAccountHandle(activeUser.username);
+                void hydratePiCloudAccount(activeUser, body.sessionToken ?? readStoredPiSessionToken());
               }
             }
           } catch (authErr) {
@@ -1368,6 +1465,8 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
           return { success: false, error: 'Sign in with Pi Network first.' };
         }
 
+        const cleanAmount = Math.round(amount * 10000) / 10000;
+
         return await new Promise<PiPaymentResult>((resolve) => {
           let settled = false;
           const finish = (res: PiPaymentResult) => {
@@ -1380,9 +1479,9 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
           try {
             pi.createPayment!(
               {
-                amount,
+                amount: cleanAmount,
                 memo,
-                metadata: { benefit, uid: activeUser.uid },
+                metadata: { ...(metadata ?? {}), benefit, uid: activeUser.uid },
               },
               {
                 onReadyForServerApproval: async (paymentId) => {
@@ -1516,7 +1615,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
         setPaymentBusy(false);
       }
     },
-    [detectPiNativeRuntime, handleIncompletePayment, linkPiAccountHandle, preferredLanguage, pushPiNotification, user]
+    [detectPiNativeRuntime, handleIncompletePayment, hydratePiCloudAccount, linkPiAccountHandle, preferredLanguage, pushPiNotification, user]
   );
 
   const adsSupported = useMemo(() => {
@@ -1549,6 +1648,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       startPiPayment,
       markPiNotificationsRead,
       pushPiNotification,
+      sessionToken,
     }),
     [
       user,
@@ -1568,6 +1668,7 @@ export function PiAuthProvider({ children }: { children: React.ReactNode }) {
       startPiPayment,
       markPiNotificationsRead,
       pushPiNotification,
+      sessionToken,
     ]
   );
 

@@ -8,8 +8,11 @@ import {
   CheckCircle2,
   Code2,
   Compass,
+  Crown,
   LayoutPanelTop,
+  Lock,
   MessageSquareText,
+  Phone,
   Plus,
   RotateCcw,
   Send,
@@ -19,6 +22,7 @@ import {
 } from '@/src/components/ui/lucideIcons';
 import { AiTeacherCharacter } from '../components/ai/AiTeacherCharacter';
 import { InteractiveLearningBoard } from '../components/ai/InteractiveLearningBoard';
+import { LiveVoiceTutorModal } from '../components/ai/LiveVoiceTutorModal';
 import { MentorRichContent } from '../components/ai/MentorRichContent';
 import { VoiceTeacherPlayer } from '../components/ai/VoiceTeacherPlayer';
 import { XpProgressTrack } from '../components/gamification/XpProgressTrack';
@@ -315,6 +319,9 @@ export function AiLearningStudioPage() {
     clearAiStudioLaunchIntent,
     openSubSkillLesson,
     navigate,
+    canAccessLiveVoice,
+    isLessonAccessible,
+    showToast,
     applyTutorMemoryUpdate,
     markTopicUnderstood,
     flagTopicForReview,
@@ -394,6 +401,7 @@ export function AiLearningStudioPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [statusInfo, setStatusInfo] = useState<TutorStatusInfo | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
   const [centerView, setCenterView] = useState<'split' | 'chat' | 'board'>('split');
   const [liveBoard, setLiveBoard] = useState<{
     data: LearningBoardData;
@@ -479,49 +487,83 @@ export function AiLearningStudioPage() {
         subSkill,
         lesson: activeLesson,
         moduleTitle: activeModule.title,
-      });
-
-      const response = await aiTutorService.requestStudioGuidance({
-        mode: chosenMode,
-        message: trimmed,
         language: preferredLanguage,
-        context: snapshot,
-        learningMemory,
-        history: nextHistory.slice(-8).map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
       });
 
-      setCycleStage(response.cycleStage);
-      if (response.shouldShowVisual !== false) {
-        setLiveBoard({ data: response.boardContent, isAiGenerated: true });
-      }
+      const historySlice = nextHistory.slice(-8).map((m) => ({
+        role: m.role,
+        content: m.content,
+      }));
 
-      if (response.memoryUpdate) {
-        applyTutorMemoryUpdate({
-          understoodTopic: response.memoryUpdate.understoodTopic,
-          gapTopic: response.memoryUpdate.gapTopic,
-          recommendedNext: response.memoryUpdate.recommendedNext,
-          coachSummary:
-            chosenMode === 'coach-me' ? response.boardContent.summary : undefined,
+      try {
+        const response = await aiTutorService.requestStudioGuidance({
+          mode: chosenMode,
+          message: trimmed,
+          language: preferredLanguage,
+          context: snapshot,
+          learningMemory,
+          history: historySlice,
         });
+
+        setCycleStage(response.cycleStage);
+        if (response.shouldShowVisual !== false) {
+          setLiveBoard({ data: response.boardContent, isAiGenerated: true });
+        }
+
+        if (response.memoryUpdate) {
+          applyTutorMemoryUpdate({
+            understoodTopic: response.memoryUpdate.understoodTopic,
+            gapTopic: response.memoryUpdate.gapTopic,
+            recommendedNext: response.memoryUpdate.recommendedNext,
+            coachSummary:
+              chosenMode === 'coach-me' ? response.boardContent.summary : undefined,
+          });
+        }
+
+        const assistantMsg: MentorChatMessage = {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          content: response.reply,
+          mode: chosenMode,
+          cycleStage: response.cycleStage,
+          hint: response.hint,
+          boardContent: response.boardContent,
+          shouldShowVisual: response.shouldShowVisual,
+          suggestedPrompts: response.suggestedPrompts,
+          timestamp: new Date().toISOString(),
+        };
+
+        setMessages((prev) => [...prev, assistantMsg]);
+      } catch (studioErr: unknown) {
+        const errCode = studioErr instanceof TutorApiError ? studioErr.code : '';
+        const shouldStopImmediately =
+          errCode === 'AI_UNAVAILABLE' ||
+          errCode === 'API_KEY_INVALID' ||
+          errCode === 'RATE_LIMITED' ||
+          errCode === 'INVALID_INPUT';
+
+        if (shouldStopImmediately) {
+          throw studioErr;
+        }
+
+        const chatFallback = await aiTutorService.sendAssistantChat({
+          message: trimmed,
+          language: preferredLanguage,
+          history: historySlice,
+          contextSummary: `${subSkill.name} · ${activeModule.title} · ${activeLesson.title}`,
+        });
+
+        const assistantMsg: MentorChatMessage = {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          content: chatFallback.reply,
+          mode: chosenMode,
+          suggestedPrompts: chatFallback.suggestedPrompts,
+          timestamp: new Date().toISOString(),
+        };
+
+        setMessages((prev) => [...prev, assistantMsg]);
       }
-
-      const assistantMsg: MentorChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        content: response.reply,
-        mode: chosenMode,
-        cycleStage: response.cycleStage,
-        hint: response.hint,
-        boardContent: response.boardContent,
-        shouldShowVisual: response.shouldShowVisual,
-        suggestedPrompts: response.suggestedPrompts,
-        timestamp: new Date().toISOString(),
-      };
-
-      setMessages((prev) => [...prev, assistantMsg]);
     } catch (err: unknown) {
       if (err instanceof TutorApiError) {
         setErrorBanner(err.message);
@@ -640,7 +682,74 @@ export function AiLearningStudioPage() {
             )}
             <button
               type="button"
-              onClick={() => openSubSkillLesson(subSkill.id, activeLesson.id)}
+              onClick={() => {
+                if (canAccessLiveVoice) {
+                  setLiveVoiceOpen(true);
+                  return;
+                }
+                showToast(
+                  t({
+                    en: 'Pro Live Feature (0.314 π)',
+                    ar: 'ميزة باقة برو لايف (0.314 π)',
+                    fr: 'Fonctionnalité Pro Live (0.314 π)',
+                    es: 'Función Pro Live (0.314 π)',
+                    de: 'Pro Live-Funktion (0.314 π)',
+                    tr: 'Pro Canlı Özellik (0.314 π)',
+                  }),
+                  t({
+                    en: 'Real-time Live Voice AI calls are included with the 0.314 π Pro Live plan.',
+                    ar: 'المحادثة الصوتية الحية المباشرة مع المعلّم الذكي متاحة في باقة برو لايف (0.314 π/شهر).',
+                    fr: 'Les appels vocaux IA en direct sont inclus dans le forfait Pro Live 0.314 π.',
+                    es: 'Las llamadas de voz IA en vivo están incluidas en el plan Pro Live 0.314 π.',
+                    de: 'Live-Sprachanrufe mit KI sind im 0.314 π Pro Live-Plan enthalten.',
+                    tr: 'Gerçek zamanlı canlı sesli YZ görüşmeleri 0.314 π Pro Canlı pakete dahildir.',
+                  }),
+                  'info'
+                );
+                navigate('wallet');
+              }}
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 border transition-colors ${
+                canAccessLiveVoice
+                  ? 'border-[#B6F36A]/55 bg-[#B6F36A]/15 hover:bg-[#B6F36A]/25 text-[#D9F99D]'
+                  : 'border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200'
+              }`}
+            >
+              {canAccessLiveVoice ? (
+                <Phone className="w-3.5 h-3.5 text-[#B6F36A]" aria-hidden="true" />
+              ) : (
+                <Crown className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+              )}
+              <span>
+                {canAccessLiveVoice
+                  ? t({
+                      en: 'Live Voice Call',
+                      ar: 'مكالمة صوتية حية',
+                      fr: 'Appel vocal direct',
+                      es: 'Llamada de voz en vivo',
+                      de: 'Live-Sprachanruf',
+                      tr: 'Canlı Sesli Arama',
+                    })
+                  : t({
+                      en: 'Live Voice · 0.314 π',
+                      ar: 'صوت حي · 0.314 π',
+                      fr: 'Voix en direct · 0.314 π',
+                      es: 'Voz en vivo · 0.314 π',
+                      de: 'Live-Stimme · 0.314 π',
+                      tr: 'Canlı Ses · 0.314 π',
+                    })}
+              </span>
+              {!canAccessLiveVoice && <Lock className="w-3 h-3 opacity-80" aria-hidden="true" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (!isLessonAccessible(subSkill.id, subSkill.categoryId, activeLesson.order)) {
+                  navigate('wallet');
+                  return;
+                }
+                openSubSkillLesson(subSkill.id, activeLesson.id);
+              }}
               className="sq-btn-primary min-h-[40px] px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold text-white inline-flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <span>
@@ -1705,6 +1814,18 @@ export function AiLearningStudioPage() {
           </section>
         </aside>
       </div>
+
+      <LiveVoiceTutorModal
+        isOpen={liveVoiceOpen}
+        onClose={() => setLiveVoiceOpen(false)}
+        subSkill={subSkill}
+        lesson={activeLesson}
+        moduleTitle={activeModule.title}
+        language={preferredLanguage}
+        learnerLevel={levelInfo.level}
+        profile={profile}
+        learningMemory={learningMemory}
+      />
     </div>
   );
 }

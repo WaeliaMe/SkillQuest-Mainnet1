@@ -25,7 +25,14 @@ import {
   resolveWordIndexByProgress,
   VoicePlaybackStatus,
 } from '../../services/voiceTeacherService';
-import { getDefaultSpeedForLanguage, translateTriOrMulti } from '../../lib/languages';
+import {
+  AiVoicePreset,
+  FLUENT_AI_VOICES,
+  getDefaultSpeedForLanguage,
+  getPreferredAiVoice,
+  setPreferredAiVoice,
+  translateTriOrMulti,
+} from '../../lib/languages';
 import type { LearningLanguage } from '../../types/skillquest';
 
 interface VoiceTeacherPlayerProps {
@@ -80,6 +87,7 @@ export function VoiceTeacherPlayer({
 
   const [status, setStatus] = useState<EnginePlaybackStatus>('idle');
   const [speed, setSpeed] = useState<VoiceSpeed>(() => getDefaultSpeedForLanguage(language));
+  const [voicePreset, setVoicePreset] = useState<AiVoicePreset>(() => getPreferredAiVoice());
   const speedRef = useRef<VoiceSpeed>(speed);
   speedRef.current = speed;
   const [volume, setVolume] = useState<number>(1);
@@ -195,18 +203,12 @@ export function VoiceTeacherPlayer({
     if (lastPlayKeyRef.current === key) return;
 
     const effectiveSpeed = speedRef.current;
-    const tId = window.setTimeout(() => {
-      lastPlayKeyRef.current = key;
-      void engine.play(text, language, {
-        speed: effectiveSpeed,
-        volume: effectiveVolume,
-        prefetchNextText: prefetchText,
-      });
-    }, 60);
-
-    return () => {
-      window.clearTimeout(tId);
-    };
+    lastPlayKeyRef.current = key;
+    void engine.play(text, language, {
+      speed: effectiveSpeed,
+      volume: effectiveVolume,
+      prefetchNextText: prefetchText,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [text, language, autoPlay, autoPlayNonce]);
 
@@ -281,6 +283,23 @@ export function VoiceTeacherPlayer({
     const next = SPEED_OPTIONS[(idx + 1) % SPEED_OPTIONS.length];
     setSpeed(next);
     engineRef.current?.setSpeed(next);
+  };
+
+  const handleVoiceCycle = () => {
+    const idx = FLUENT_AI_VOICES.findIndex((v) => v.id === voicePreset);
+    const next = FLUENT_AI_VOICES[(idx + 1) % FLUENT_AI_VOICES.length] ?? FLUENT_AI_VOICES[0];
+    setVoicePreset(next.id);
+    setPreferredAiVoice(next.id);
+    if (status === 'playing' || status === 'paused' || status === 'loading') {
+      unlockAudioEngine();
+      void engineRef.current?.play(text, language, {
+        speed,
+        volume: effectiveVolume,
+        startRatio: 0,
+        fromUserGesture: true,
+        prefetchNextText: prefetchText,
+      });
+    }
   };
 
   const handleToggleMute = () => {
@@ -474,6 +493,31 @@ export function VoiceTeacherPlayer({
           >
             {speed}x
           </button>
+
+          {!compact && (
+            <button
+              type="button"
+              onClick={handleVoiceCycle}
+              aria-label="Switch AI teacher voice"
+              title={translateTriOrMulti(language, {
+                en: 'Switch AI teacher voice',
+                ar: 'تبديل نبرة المعلم الذكي',
+                fr: 'Changer la voix du mentor',
+                es: 'Cambiar voz del mentor',
+                de: 'Lehrerstimme wechseln',
+                tr: 'Eğitmen sesini değiştir',
+              })}
+              className="hidden sm:inline-flex min-h-[30px] sm:min-h-[36px] px-2.5 rounded-full border border-[#8B5CF6]/35 bg-[#121936] hover:border-[#B6F36A]/60 text-[10px] sm:text-[11px] font-semibold text-[#C4B5FD] whitespace-nowrap shrink-0 items-center gap-1"
+            >
+              <span>
+                {(() => {
+                  const meta =
+                    FLUENT_AI_VOICES.find((v) => v.id === voicePreset) ?? FLUENT_AI_VOICES[0];
+                  return language === 'ar' ? meta.arLabel : meta.label;
+                })()}
+              </span>
+            </button>
+          )}
 
           {!compact && (
             <div className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#0D1328] px-1.5 sm:px-2 py-0.5 sm:py-1 min-h-[30px] sm:min-h-[36px] shrink-0">

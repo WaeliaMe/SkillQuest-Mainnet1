@@ -865,28 +865,48 @@ export function LandingPage({ onOpenLogin, onGetStarted }: LandingPageProps) {
               })}
             </span>
           </div>
-          <div className="flex items-center gap-5">
+          <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
             <button
               type="button"
               onClick={() => navigate('explore')}
-              className="hover:text-[#F3F4F6] transition-colors"
+              className="hover:text-[#F3F4F6] transition-colors whitespace-nowrap"
             >
               {ui.nav.exploreSkills}
             </button>
             <button
               type="button"
               onClick={() => navigate('quests')}
-              className="hover:text-[#F3F4F6] transition-colors"
+              className="hover:text-[#F3F4F6] transition-colors whitespace-nowrap"
             >
               {ui.nav.quests}
             </button>
             <button
               type="button"
               onClick={() => navigate('portfolio')}
-              className="hover:text-[#F3F4F6] transition-colors"
+              className="hover:text-[#F3F4F6] transition-colors whitespace-nowrap"
             >
               {ui.nav.portfolio}
             </button>
+            <a
+              href="/privacy"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('privacy');
+              }}
+              className="hover:text-[#F3F4F6] transition-colors whitespace-nowrap"
+            >
+              {ui.nav.privacyPolicy}
+            </a>
+            <a
+              href="/terms"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('terms');
+              }}
+              className="hover:text-[#F3F4F6] transition-colors whitespace-nowrap"
+            >
+              {ui.nav.termsOfService}
+            </a>
           </div>
         </div>
       </footer>

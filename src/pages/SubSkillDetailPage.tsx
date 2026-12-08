@@ -4,6 +4,8 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronRight,
+  Crown,
+  Lock,
   Play,
   Sparkles,
 } from '@/src/components/ui/lucideIcons';
@@ -45,6 +47,9 @@ export function SubSkillDetailPage() {
     navigate,
     openSubSkillLesson,
     openAiStudio,
+    isLessonAccessible,
+    effectiveSubscriptionTier,
+    showToast,
   } = useSkillQuest();
 
   const ui = useMemo(() => getUiCopy(preferredLanguage), [preferredLanguage]);
@@ -137,14 +142,56 @@ export function SubSkillDetailPage() {
     };
   }, []);
 
+  const nextLessonUnlocked = isLessonAccessible(
+    subSkill.id,
+    subSkill.categoryId,
+    continueInfo.nextLesson.order
+  );
+  const activeLessonUnlocked = isLessonAccessible(
+    subSkill.id,
+    subSkill.categoryId,
+    activeLesson.order
+  );
+
+  const promptUpgrade = () => {
+    showToast(
+      t({
+        en: 'Subscription Required',
+        ar: 'الترقية مطلوبة',
+        fr: 'Abonnement requis',
+        es: 'Suscripción requerida',
+        de: 'Abo erforderlich',
+        tr: 'Abonelik Gerekli',
+      }),
+      t({
+        en: 'Free tier unlocks the first 2 lessons of your starter track. Subscribe from 0.0569 π to continue.',
+        ar: 'النسخة المجانية تفتح أول درسين من مسارك الأساسي فقط. اشترك من 0.0569 π لإكمال الكورس وفتح جميع المسارات.',
+        fr: 'Le niveau gratuit débloque les 2 premières leçons du parcours initial. Abonnez-vous dès 0.0569 π.',
+        es: 'El plan gratis incluye las 2 primeras lecciones de tu ruta inicial. Suscríbete desde 0.0569 π.',
+        de: 'Gratis schaltet die ersten 2 Lektionen frei. Abonniere ab 0.0569 π.',
+        tr: 'Ücretsiz sürüm başlangıç yolunun ilk 2 dersini açar. Devam etmek için 0.0569 π ile abone olun.',
+      }),
+      'info'
+    );
+    navigate('wallet');
+  };
+
   const handleLaunchTheater = (lessonId: string) => {
+    const targetLesson = allLessons.find((l) => l.id === lessonId);
+    if (
+      targetLesson &&
+      !isLessonAccessible(subSkill.id, subSkill.categoryId, targetLesson.order)
+    ) {
+      promptUpgrade();
+      return;
+    }
     unlockAudioEngine();
     openSubSkillLesson(subSkill.id, lessonId);
     setTheaterOpen(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  if (theaterOpen) {
+  if (theaterOpen && activeLessonUnlocked) {
     return (
       <LessonTheater
         subSkill={subSkill}
@@ -158,6 +205,15 @@ export function SubSkillDetailPage() {
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onSelectLesson={(lessonId) => {
+          const targetLesson = allLessons.find((l) => l.id === lessonId);
+          if (
+            targetLesson &&
+            !isLessonAccessible(subSkill.id, subSkill.categoryId, targetLesson.order)
+          ) {
+            setTheaterOpen(false);
+            promptUpgrade();
+            return;
+          }
           openSubSkillLesson(subSkill.id, lessonId);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
@@ -185,16 +241,24 @@ export function SubSkillDetailPage() {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              if (!activeLessonUnlocked) {
+                promptUpgrade();
+                return;
+              }
               openAiStudio({
                 subSkillId: subSkill.id,
                 lessonId: activeLesson.id,
                 mode: 'teach-me',
-              })
-            }
+              });
+            }}
             className="sq-glass-btn min-h-[38px] px-4 py-1.5 rounded-full text-xs font-medium text-[#DDD6FE] hover:text-[#B6F36A] inline-flex items-center gap-1.5"
           >
-            <Sparkles className="w-3.5 h-3.5 text-[#B6F36A]" aria-hidden="true" />
+            {activeLessonUnlocked ? (
+              <Sparkles className="w-3.5 h-3.5 text-[#B6F36A]" aria-hidden="true" />
+            ) : (
+              <Lock className="w-3.5 h-3.5 text-amber-300" aria-hidden="true" />
+            )}
             <span>{ui.nav.aiStudio}</span>
           </button>
 
@@ -283,34 +347,54 @@ export function SubSkillDetailPage() {
           <div className="flex items-center gap-4 shrink-0">
             <KitCircularProgress percent={continueInfo.progressPercent} size={60} strokeWidth={5} />
             <div className="space-y-2">
-              <button
-                type="button"
-                onClick={() => handleLaunchTheater(continueInfo.nextLesson.id)}
-                className="sq-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl text-sm font-bold text-white inline-flex items-center gap-2 whitespace-nowrap shadow-[0_12px_28px_-10px_rgba(139,92,246,0.9)]"
-              >
-                <Play className="w-4 h-4 fill-current" aria-hidden="true" />
-                <span>
-                  {continueInfo.completedCount > 0 && continueInfo.progressPercent < 100
-                    ? `${ui.common.continueLearning} (${continueInfo.nextLesson.order})`
-                    : continueInfo.progressPercent >= 100
-                      ? t({
-                          en: 'Review Lesson',
-                          ar: 'مراجعة الدرس التفاعلي',
-                          fr: 'Revoir la leçon',
-                          es: 'Repasar lección',
-                          de: 'Lektion wiederholen',
-                          tr: 'Dersi Tekrarla',
-                        })
-                      : t({
-                          en: 'Start Lesson',
-                          ar: 'ابدأ الدرس',
-                          fr: 'Commencer la leçon',
-                          es: 'Comenzar lección',
-                          de: 'Lektion starten',
-                          tr: 'Dersi Başlat',
-                        })}
-                </span>
-              </button>
+              {nextLessonUnlocked ? (
+                <button
+                  type="button"
+                  onClick={() => handleLaunchTheater(continueInfo.nextLesson.id)}
+                  className="sq-btn-primary min-h-[46px] px-5 py-2.5 rounded-xl text-sm font-bold text-white inline-flex items-center gap-2 whitespace-nowrap shadow-[0_12px_28px_-10px_rgba(139,92,246,0.9)]"
+                >
+                  <Play className="w-4 h-4 fill-current" aria-hidden="true" />
+                  <span>
+                    {continueInfo.completedCount > 0 && continueInfo.progressPercent < 100
+                      ? `${ui.common.continueLearning} (${continueInfo.nextLesson.order})`
+                      : continueInfo.progressPercent >= 100
+                        ? t({
+                            en: 'Review Lesson',
+                            ar: 'مراجعة الدرس التفاعلي',
+                            fr: 'Revoir la leçon',
+                            es: 'Repasar lección',
+                            de: 'Lektion wiederholen',
+                            tr: 'Dersi Tekrarla',
+                          })
+                        : t({
+                            en: 'Start Lesson',
+                            ar: 'ابدأ الدرس',
+                            fr: 'Commencer la leçon',
+                            es: 'Comenzar lección',
+                            de: 'Lektion starten',
+                            tr: 'Dersi Başlat',
+                          })}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={promptUpgrade}
+                  className="min-h-[46px] px-5 py-2.5 rounded-xl border border-amber-400/55 bg-amber-500/20 hover:bg-amber-500/30 text-sm font-bold text-amber-100 inline-flex items-center gap-2 whitespace-nowrap transition-colors"
+                >
+                  <Crown className="w-4 h-4 text-amber-300" aria-hidden="true" />
+                  <span>
+                    {t({
+                      en: 'Unlock Full Course (0.0569 π+)',
+                      ar: 'افتح كامل الكورس (0.0569 π+)',
+                      fr: 'Débloquer le cours (0.0569 π+)',
+                      es: 'Desbloquear curso (0.0569 π+)',
+                      de: 'Kurs freischalten (0.0569 π+)',
+                      tr: 'Kursu Aç (0.0569 π+)',
+                    })}
+                  </span>
+                </button>
+              )}
               {continueInfo.lastCompletedLesson && (
                 <p className="text-[11px] text-[#9CA3AF]">
                   {t({
@@ -407,6 +491,7 @@ export function SubSkillDetailPage() {
               <div className="space-y-2">
                 {mod.lessons.map((lesson) => {
                   const done = completedSet.has(lesson.id);
+                  const unlocked = isLessonAccessible(subSkill.id, subSkill.categoryId, lesson.order);
                   const isRecommendedNext = lesson.id === continueInfo.nextLesson.id;
                   const score = profile.lessonQuizScores?.[lesson.id];
                   const savedSessionIdx = profile.lessonSessionProgress?.[lesson.id] ?? 0;
@@ -417,15 +502,22 @@ export function SubSkillDetailPage() {
                       type="button"
                       onClick={() => handleLaunchTheater(lesson.id)}
                       className={`w-full text-start rounded-xl border px-3.5 py-3 flex items-center justify-between gap-3 transition-all ${
-                        isRecommendedNext
-                          ? 'border-[#8B5CF6]/70 bg-[#8B5CF6]/15 hover:bg-[#8B5CF6]/25'
-                          : done
-                            ? 'border-[#B6F36A]/35 bg-[#B6F36A]/5 hover:border-[#B6F36A]/65'
-                            : 'border-white/10 bg-[#0B1022]/85 hover:border-[#8B5CF6]/55'
+                        !unlocked
+                          ? 'border-white/10 bg-[#0A0E1C]/75 opacity-85 hover:border-amber-400/50'
+                          : isRecommendedNext
+                            ? 'border-[#8B5CF6]/70 bg-[#8B5CF6]/15 hover:bg-[#8B5CF6]/25'
+                            : done
+                              ? 'border-[#B6F36A]/35 bg-[#B6F36A]/5 hover:border-[#B6F36A]/65'
+                              : 'border-white/10 bg-[#0B1022]/85 hover:border-[#8B5CF6]/55'
                       }`}
                     >
                       <div className="flex items-start gap-3 min-w-0">
-                        {done ? (
+                        {!unlocked ? (
+                          <Lock
+                            className="w-4 h-4 text-amber-300 shrink-0 mt-0.5"
+                            aria-hidden="true"
+                          />
+                        ) : done ? (
                           <CheckCircle2
                             className="w-4 h-4 text-[#B6F36A] shrink-0 mt-0.5"
                             aria-hidden="true"
@@ -446,7 +538,12 @@ export function SubSkillDetailPage() {
                             <p className="text-xs sm:text-sm font-semibold text-[#F3F4F6] leading-snug">
                               {lesson.title}
                             </p>
-                            {isRecommendedNext && !done && (
+                            {!unlocked && effectiveSubscriptionTier === 'free' && (
+                              <span className="font-mono-num text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/40 text-amber-200">
+                                0.0569+ π
+                              </span>
+                            )}
+                            {unlocked && isRecommendedNext && !done && (
                               <span className="font-mono-num text-[10px] px-2 py-0.5 rounded-full bg-[#B6F36A]/15 border border-[#B6F36A]/45 text-[#B6F36A]">
                                 {t({
                                   en: 'Up Next',
@@ -458,7 +555,7 @@ export function SubSkillDetailPage() {
                                 })}
                               </span>
                             )}
-                            {savedSessionIdx > 0 && !done && (
+                            {unlocked && savedSessionIdx > 0 && !done && (
                               <span className="font-mono-num text-[10px] px-2 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/40 text-[#7DD3FC]">
                                 {t({
                                   en: `Session ${savedSessionIdx + 1}`,
@@ -473,7 +570,7 @@ export function SubSkillDetailPage() {
                           </div>
                           <p className="font-mono-num text-[11px] text-[#9CA3AF] mt-0.5 tabular-nums">
                             {lesson.sessionCount} {ui.common.sessions} · +{lesson.xpReward}{' '}
-                            {ui.common.xp} · +5 {ui.common.sqt}
+                            {ui.common.xp} · +0.025 {ui.common.sqt}
                             {score !== undefined
                               ? ` · ${ui.classroom.scoreLabel} ${score}%`
                               : ''}
@@ -483,23 +580,32 @@ export function SubSkillDetailPage() {
 
                       <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#C4B5FD] shrink-0">
                         <span className="hidden sm:inline">
-                          {done
+                          {!unlocked
                             ? t({
-                                en: 'Review',
-                                ar: 'مراجعة',
-                                fr: 'Revoir',
-                                es: 'Repasar',
-                                de: 'Wiederholen',
-                                tr: 'Tekrarla',
+                                en: 'Locked',
+                                ar: 'مقفل',
+                                fr: 'Verrouillé',
+                                es: 'Bloqueado',
+                                de: 'Gesperrt',
+                                tr: 'Kilitli',
                               })
-                            : t({
-                                en: 'Open',
-                                ar: 'فتح',
-                                fr: 'Ouvrir',
-                                es: 'Abrir',
-                                de: 'Öffnen',
-                                tr: 'Aç',
-                              })}
+                            : done
+                              ? t({
+                                  en: 'Review',
+                                  ar: 'مراجعة',
+                                  fr: 'Revoir',
+                                  es: 'Repasar',
+                                  de: 'Wiederholen',
+                                  tr: 'Tekrarla',
+                                })
+                              : t({
+                                  en: 'Open',
+                                  ar: 'فتح',
+                                  fr: 'Ouvrir',
+                                  es: 'Abrir',
+                                  de: 'Öffnen',
+                                  tr: 'Aç',
+                                })}
                         </span>
                         <ChevronRight className="w-4 h-4 text-[#B6F36A] rtl:rotate-180" aria-hidden="true" />
                       </span>

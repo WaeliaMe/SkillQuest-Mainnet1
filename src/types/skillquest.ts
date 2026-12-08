@@ -13,7 +13,9 @@ export type ViewRoute =
   | 'levels'
   | 'profile'
   | 'wallet'
-  | 'ai-studio';
+  | 'ai-studio'
+  | 'privacy'
+  | 'terms';
 
 export type DemoPersonaId = 'learner';
 
@@ -262,6 +264,8 @@ export interface SkillProgress {
 
 export interface WeeklyDayProgress {
   day: string;
+  dateKey?: string;
+  status?: 'claimed' | 'repaired' | 'missed' | 'upcoming';
   minutes: number;
   completed: boolean;
 }
@@ -279,9 +283,10 @@ export interface TokenTransaction {
 export type WalletTransactionType =
   | 'deposit'
   | 'withdraw'
-  | 'entry'
   | 'subscription'
   | 'refund';
+
+export type SubscriptionTierId = 'free' | 'starter' | 'growth' | 'pro';
 
 export interface WalletTransaction {
   id: string;
@@ -292,16 +297,18 @@ export interface WalletTransaction {
   counterparty?: string;
   paymentId?: string;
   txid?: string;
+  a2uOnChain?: boolean;
   createdAt: string;
 }
 
 export interface MonthlySubscriptionState {
-  planId: 'pro_monthly';
+  tierId?: SubscriptionTierId;
+  planId: 'starter_monthly' | 'growth_monthly' | 'pro_monthly';
   status: 'active' | 'expired' | 'cancelled';
   amountPi: number;
   startedAt: string;
   expiresAt: string;
-  paymentMethod: 'pi_sdk' | 'test_pi_wallet';
+  paymentMethod: 'pi_sdk' | 'pi_wallet' | 'test_pi_wallet';
   lastPaymentId?: string;
 }
 
@@ -319,6 +326,8 @@ export interface LearnerProfile {
   skillTokens?: number;
   miningStreakDays?: number;
   lastMiningClaimDate?: string;
+  miningSessionStartedAt?: string | null;
+  miningSessionEndsAt?: string | null;
   miningPowerLevel?: number;
   tokenHistory?: TokenTransaction[];
   testPiBalance?: number;
@@ -579,7 +588,8 @@ export interface AuthProviderAdapter {
 
 export interface DataRepository {
   getActivePersonaId: () => DemoPersonaId;
-  loadProfile: () => LearnerProfile;
-  saveProfile: (profile: LearnerProfile) => void;
-  resetProfile: () => LearnerProfile;
+  getActiveAccountKey: () => string;
+  setActiveAccountKey: (accountKey: string) => void;
+  loadProfile: (accountKey?: string) => LearnerProfile;
+  saveProfile: (profile: LearnerProfile, accountKey?: string) => void;
 }

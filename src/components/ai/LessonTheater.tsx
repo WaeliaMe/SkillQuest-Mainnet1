@@ -241,7 +241,9 @@ export function LessonTheater({
     learningMemory,
     preferredLanguage,
     setPreferredLanguage,
+    isSubscribed,
     isProSubscribed,
+    isLessonAccessible,
     applyTutorMemoryUpdate,
     completeLesson,
     saveLessonSessionProgress,
@@ -1440,11 +1442,34 @@ export function LessonTheater({
     setCycleStage('reflect');
     completeLesson(subSkill.id, lesson.id, lesson.xpReward, evalResult?.score);
 
-    if (!isLessonCompleted && !isProSubscribed && adsSupported && nextCompletedCount % 2 === 0) {
+    if (!isLessonCompleted && !isSubscribed && adsSupported && nextCompletedCount % 2 === 0) {
       await showInterstitialAd().catch(() => {});
     }
 
     if (nextLesson) {
+      if (!isLessonAccessible(subSkill.id, subSkill.categoryId, nextLesson.order)) {
+        showToast(
+          t({
+            en: 'Lesson Complete — Upgrade to Continue',
+            ar: 'أتممت الدروس المجانية — اشترك للمتابعة',
+            fr: 'Leçon terminée — Passez au forfait',
+            es: 'Lección completada — Suscríbete para continuar',
+            de: 'Lektion fertig — Für weitere Lektionen upgraden',
+            tr: 'Ders Tamamlandı — Devam Etmek İçin Yükselt',
+          }),
+          t({
+            en: 'Subscribe starting at 0.0569 π to unlock the rest of this course and all domains.',
+            ar: 'اشترك بدءاً من 0.0569 π لفتح باقي دروس الكورس وجميع التخصصات.',
+            fr: 'Abonnez-vous dès 0.0569 π pour débloquer la suite du cours et tous les domaines.',
+            es: 'Suscríbete desde 0.0569 π para desbloquear el resto del curso y todos los dominios.',
+            de: 'Abonniere ab 0.0569 π, um den gesamten Kurs und alle Bereiche freizuschalten.',
+            tr: 'Kursun geri kalanını ve tüm alanları açmak için 0.0569 π ile abone olun.',
+          }),
+          'info'
+        );
+        navigate('wallet');
+        return;
+      }
       onSelectLesson(nextLesson.id);
     } else if (firstLinkedQuestId) {
       navigate('quest-detail', { questId: firstLinkedQuestId });
@@ -2830,7 +2855,7 @@ export function LessonTheater({
                           <span>⚡ +{lesson.xpReward} XP</span>
                         </div>
                         <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-[#38BDF8]/55 bg-[#38BDF8]/15 text-[11px] font-mono-num font-extrabold text-[#BAE6FD] tabular-nums">
-                          <span>⛏️ +5 SQT</span>
+                          <span>⛏️ +0.025 SQT</span>
                         </div>
                       </div>
                     </div>

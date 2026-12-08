@@ -40,6 +40,22 @@ function getConfiguredPiApiKey(): string | null {
   return null;
 }
 
+function getConfiguredPiWalletSeed(): string | null {
+  const candidates = [
+    process.env.PI_WALLET_PRIVATE_SEED,
+    parsedLocalEnv.PI_WALLET_PRIVATE_SEED,
+    process.env.PI_APP_WALLET_SEED,
+    parsedLocalEnv.PI_APP_WALLET_SEED,
+  ];
+  for (const candidate of candidates) {
+    const trimmed = sanitizeEnvSecret(candidate);
+    if (trimmed && trimmed.startsWith('S') && trimmed.length >= 40) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
 function isSandboxEnvEnabled(): boolean {
   const piVal = sanitizeEnvSecret(process.env.PI_SANDBOX || parsedLocalEnv.PI_SANDBOX);
   return piVal === 'true';
@@ -49,11 +65,12 @@ const SESSION_SECRET: Buffer = (() => {
   const piKey = getConfiguredPiApiKey();
   const configured =
     sanitizeEnvSecret(process.env.SESSION_SECRET) ||
-    (piKey ? `sq-pi-session:${piKey}` : '');
-  if (configured && configured.length >= 16) {
-    return crypto.createHash('sha256').update(configured).digest();
-  }
-  return crypto.randomBytes(32);
+    sanitizeEnvSecret(process.env.PI_SESSION_SECRET) ||
+    (piKey ? `sq-pi-session:${piKey}` : '') ||
+    sanitizeEnvSecret(process.env.GEMINI_API_KEY) ||
+    sanitizeEnvSecret(process.env.VITE_PI_OAUTH_CLIENT_ID) ||
+    'skillquest-mainnet-stable-session-key-v1';
+  return crypto.createHash('sha256').update(configured).digest();
 })();
 
 interface VerifiedPiUser {
@@ -182,18 +199,94 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return result;
 }
 
-function setPiSessionCookie(res: Response, token: string): void {
-  res.setHeader(
-    'Set-Cookie',
-    `${PI_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; Secure; SameSite=None; Partitioned`
-  );
+function isHttpsRequest(req: Request): boolean {
+  const forwarded = (req.get('x-forwarded-proto') || '').toLowerCase();
+  if (forwarded.includes('https')) return true;
+  if (req.secure) return true;
+  const origin = (req.get('origin') || '').toLowerCase();
+  return origin.startsWith('https://');
 }
 
-function clearPiSessionCookie(res: Response): void {
-  res.setHeader(
-    'Set-Cookie',
-    `${PI_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`
-  );
+function setPiSessionCookie(req: Request, res: Response, token: string): void {
+  const cookieAttrs = isHttpsRequest(req)
+    ? `Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; Secure; SameSite=None; Partitioned`
+    : `Path=/; Max-Age=${SESSION_TTL_SECONDS}; HttpOnly; SameSite=Lax`;
+  res.setHeader('Set-Cookie', `${PI_COOKIE_NAME}=${encodeURIComponent(token)}; ${cookieAttrs}`);
+}
+
+function clearPiSessionCookie(req: Request, res: Response): void {
+  const cookieAttrs = isHttpsRequest(req)
+    ? 'Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned'
+    : 'Path=/; Max-Age=0; HttpOnly; SameSite=Lax';
+  res.setHeader('Set-Cookie', `${PI_COOKIE_NAME}=; ${cookieAttrs}`);
+}
+
+function getVerifiedPiUserFromRequest(req: Request): VerifiedPiUser | null {
+  const cookies = parseCookies(req.headers.cookie);
+  const fromCookie = verifyPiSessionCookie(cookies[PI_COOKIE_NAME]);
+  if (fromCookie) return fromCookie;
+  const headerToken = req.get('X-Pi-Session')?.trim();
+  if (headerToken) {
+    return verifyPiSessionCookie(headerToken);
+  }
+  return null;
+}
+
+const piProfileMemoryCache = new Map<string, { profile: Record<string, unknown>; updatedAt: string }>();
+
+function resolvePiProfileDir(): string {
+  const primary = path.resolve(process.cwd(), '.data', 'pi-profiles');
+  try {
+    fs.mkdirSync(primary, { recursive: true });
+    return primary;
+  } catch {
+    const tmpDir = path.resolve('/tmp', 'skillquest-pi-profiles');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    return tmpDir;
+  }
+}
+
+function safePiUidFilename(uid: string): string {
+  return uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128) || 'pioneer';
+}
+
+function readLocalPiProfile(uid: string): { profile: Record<string, unknown>; updatedAt: string } | null {
+  const mem = piProfileMemoryCache.get(uid);
+  if (mem) return mem;
+  try {
+    const dir = resolvePiProfileDir();
+    const filePath = path.join(dir, `${safePiUidFilename(uid)}.json`);
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as { profile?: Record<string, unknown>; updatedAt?: string };
+    if (parsed && parsed.profile && typeof parsed.profile === 'object') {
+      const entry = {
+        profile: parsed.profile,
+        updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+      };
+      piProfileMemoryCache.set(uid, entry);
+      return entry;
+    }
+  } catch {
+    // Ignore disk read errors
+  }
+  return null;
+}
+
+function writeLocalPiProfile(uid: string, profile: Record<string, unknown>, updatedAt: string): void {
+  const entry = { profile, updatedAt };
+  if (piProfileMemoryCache.size >= 500) {
+    const oldest = piProfileMemoryCache.keys().next().value;
+    if (typeof oldest === 'string') piProfileMemoryCache.delete(oldest);
+  }
+  piProfileMemoryCache.set(uid, entry);
+  try {
+    const dir = resolvePiProfileDir();
+    const filePath = path.join(dir, `${safePiUidFilename(uid)}.json`);
+    fs.writeFileSync(filePath, JSON.stringify(entry), 'utf8');
+  } catch {
+    // Ignore disk write errors on read-only FS
+  }
 }
 
 function isSameOriginOrClientHeader(req: Request): boolean {
@@ -210,8 +303,15 @@ function isSameOriginOrClientHeader(req: Request): boolean {
   }
 }
 
-function getConfiguredGeminiApiKey(): string | null {
-  const candidates = [process.env.GEMINI_API_KEY, parsedLocalEnv.GEMINI_API_KEY];
+export function getConfiguredGeminiApiKey(): string | null {
+  const candidates = [
+    process.env.GEMINI_API_KEY,
+    parsedLocalEnv.GEMINI_API_KEY,
+    process.env.GOOGLE_GENERATIVE_AI_API_KEY,
+    parsedLocalEnv.GOOGLE_GENERATIVE_AI_API_KEY,
+    process.env.GOOGLE_API_KEY,
+    parsedLocalEnv.GOOGLE_API_KEY,
+  ];
   for (const candidate of candidates) {
     const trimmed = sanitizeEnvSecret(candidate);
     if (trimmed && trimmed !== 'MY_GEMINI_API_KEY') {
@@ -219,6 +319,10 @@ function getConfiguredGeminiApiKey(): string | null {
     }
   }
   return null;
+}
+
+function isWalletTransfersTemporarilyLocked(): boolean {
+  return sanitizeEnvSecret(process.env.ENABLE_WALLET_TRANSFERS) !== 'true';
 }
 
 function getConfiguredOpenAiApiKey(): string | null {
@@ -272,6 +376,31 @@ function isTransientHighDemandError(err: unknown): boolean {
     name.includes('abort') ||
     msg.includes('timeout')
   );
+}
+
+function safeJsonParseObject(rawText: string): Record<string, unknown> {
+  const stripped = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    const parsed = JSON.parse(stripped) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    const firstBrace = stripped.indexOf('{');
+    const lastBrace = stripped.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      const sliced = stripped.slice(firstBrace, lastBrace + 1);
+      const parsed = JSON.parse(sliced) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    }
+  }
+  throw new Error('AI returned malformed JSON response.');
 }
 
 async function generateTutorContentWithRetry(
@@ -751,12 +880,25 @@ export function createApiApp(): express.Express {
   app.disable('x-powered-by');
   app.use((req: Request, _res: Response, next: NextFunction) => {
     const reqWithBodyFlag = req as Request & { _body?: boolean };
-    if (req.body !== undefined && !reqWithBodyFlag._body) {
+    if (typeof req.body === 'string') {
+      try {
+        req.body = JSON.parse(req.body);
+      } catch {
+        // Leave string body as-is if not JSON
+      }
+    }
+    if (
+      req.body !== undefined &&
+      req.body !== null &&
+      typeof req.body === 'object' &&
+      !Buffer.isBuffer(req.body) &&
+      !reqWithBodyFlag._body
+    ) {
       reqWithBodyFlag._body = true;
     }
     next();
   });
-  app.use(express.json({ limit: '128kb' }));
+  app.use(express.json({ limit: '256kb' }));
 
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.removeHeader('X-Frame-Options');
@@ -776,9 +918,9 @@ export function createApiApp(): express.Express {
   });
 
   app.get('/api/pi/status', async (req: Request, res: Response) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const verified = verifyPiSessionCookie(cookies[PI_COOKIE_NAME]);
+    const verified = getVerifiedPiUserFromRequest(req);
     const piApiKey = getConfiguredPiApiKey();
+    const piWalletSeed = getConfiguredPiWalletSeed();
     let piApiLiveReachable: boolean | undefined;
     let piApiStatusCode: number | undefined;
 
@@ -802,6 +944,8 @@ export function createApiApp(): express.Express {
     res.json({
       sandbox: isSandboxEnvEnabled(),
       piApiConfigured: Boolean(piApiKey),
+      a2uConfigured: Boolean(piApiKey && piWalletSeed),
+      walletTransfersLocked: isWalletTransfersTemporarilyLocked(),
       piApiLiveReachable,
       piApiStatusCode,
       user: verified,
@@ -809,41 +953,213 @@ export function createApiApp(): express.Express {
   });
 
   app.get('/api/pi/session', (req: Request, res: Response) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const verified = verifyPiSessionCookie(cookies[PI_COOKIE_NAME]);
+    const verified = getVerifiedPiUserFromRequest(req);
     res.json({ user: verified });
   });
 
-  app.post('/api/pi/wallet/withdraw', (req: Request, res: Response) => {
+  app.get('/api/pi/profile', (req: Request, res: Response) => {
+    const verified = getVerifiedPiUserFromRequest(req);
+    if (!verified) {
+      res.status(401).json({ error: 'Pi Network authentication session required.' });
+      return;
+    }
+    const stored = readLocalPiProfile(verified.uid);
+    res.json({
+      ok: true,
+      uid: verified.uid,
+      username: verified.username,
+      profile: stored?.profile ?? null,
+      updatedAt: stored?.updatedAt ?? null,
+    });
+  });
+
+  app.put('/api/pi/profile', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const verified = getVerifiedPiUserFromRequest(req);
+    if (!verified) {
+      res.status(401).json({ error: 'Pi Network authentication session required.' });
+      return;
+    }
+    const incomingProfile = req.body?.profile;
+    if (!incomingProfile || typeof incomingProfile !== 'object' || Array.isArray(incomingProfile)) {
+      res.status(400).json({ error: 'Valid learner profile payload is required.' });
+      return;
+    }
+    const updatedAt = new Date().toISOString();
+    const recordToSave: Record<string, unknown> = {
+      ...(incomingProfile as Record<string, unknown>),
+      piUsername: verified.username,
+      authProvider: 'pi',
+      updatedAt,
+    };
+    writeLocalPiProfile(verified.uid, recordToSave, updatedAt);
+    res.json({ ok: true, uid: verified.uid, updatedAt });
+  });
+
+  app.post('/api/pi/wallet/withdraw', async (req: Request, res: Response) => {
     if (!isSameOriginOrClientHeader(req)) {
       res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
       return;
     }
 
+    if (isWalletTransfersTemporarilyLocked()) {
+      res.status(403).json({
+        error:
+          'Pi wallet deposits and withdrawals are temporarily paused until the developer payout wallet is configured. Direct Pi subscription payments remain active.',
+        code: 'WALLET_TRANSFERS_LOCKED',
+      });
+      return;
+    }
+
     const amountRaw = Number(req.body?.amountPi);
-    const destination =
+    const verified = getVerifiedPiUserFromRequest(req);
+    const rawDest =
       typeof req.body?.destination === 'string' ? req.body.destination.trim().slice(0, 128) : '';
+    const resolvedDestination =
+      rawDest && rawDest !== 'self'
+        ? rawDest
+        : verified?.username
+          ? `@${verified.username}`
+          : '';
+
     if (!Number.isFinite(amountRaw) || amountRaw <= 0 || amountRaw > 100000) {
       res.status(400).json({ error: 'Valid positive Pi withdrawal amount is required.' });
       return;
     }
-    if (!destination || destination.length < 3) {
-      res.status(400).json({ error: 'Valid Pi username or wallet address is required.' });
+    if (!resolvedDestination || resolvedDestination.length < 2) {
+      res.status(400).json({
+        error: 'Sign in with Pi Network or provide a valid Pi destination.',
+      });
       return;
     }
 
     const amountPi = Math.round(amountRaw * 10000) / 10000;
-    const cookies = parseCookies(req.headers.cookie);
-    const verified = verifyPiSessionCookie(cookies[PI_COOKIE_NAME]);
     const sandbox = isSandboxEnvEnabled();
-    const receiptId = `${sandbox ? 'tpi' : 'pi'}_wd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+    const piApiKey = getConfiguredPiApiKey();
+    const piWalletSeed = getConfiguredPiWalletSeed();
 
+    // When PI_API_KEY + PI_WALLET_PRIVATE_SEED + verified Pi UID exist, execute genuine Pi A2U payment
+    if (piApiKey && piWalletSeed && verified?.uid) {
+      try {
+        const createRes = await fetch('https://api.minepi.com/v2/payments', {
+          method: 'POST',
+          headers: {
+            Authorization: `Key ${piApiKey}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            payment: {
+              amount: amountPi,
+              memo: `SkillQuest Pi Withdrawal (@${verified.username})`,
+              metadata: {
+                purpose: 'wallet_withdrawal',
+                uid: verified.uid,
+                destination: resolvedDestination,
+              },
+              uid: verified.uid,
+            },
+          }),
+          signal: AbortSignal.timeout(15_000),
+        });
+
+        const paymentData = (await createRes.json().catch(() => ({}))) as {
+          identifier?: string;
+          transaction?: { _links?: { self?: { href?: string } } } | null;
+          from_address?: string;
+          to_address?: string;
+          amount?: number;
+          fee?: number;
+          network?: string;
+          error?: string;
+        };
+
+        if (!createRes.ok || !paymentData.identifier || !paymentData.to_address) {
+          res.status(502).json({
+            error: paymentData.error || 'Pi A2U payment creation failed on Pi Network.',
+          });
+          return;
+        }
+
+        const stellar = await import('@stellar/stellar-sdk');
+        const horizonUrl = sandbox
+          ? 'https://api.testnet.minepi.com'
+          : 'https://api.mainnet.minepi.com';
+        const server = new stellar.Horizon.Server(horizonUrl);
+        const sourceKeypair = stellar.Keypair.fromSecret(piWalletSeed);
+        const account = await server.loadAccount(sourceKeypair.publicKey());
+        const baseFee = await server.fetchBaseFee().catch(() => 100000);
+        const networkPassphrase = sandbox ? 'Pi Testnet' : 'Pi Network';
+
+        const tx = new stellar.TransactionBuilder(account, {
+          fee: String(baseFee),
+          networkPassphrase,
+        })
+          .addOperation(
+            stellar.Operation.payment({
+              destination: paymentData.to_address,
+              asset: stellar.Asset.native(),
+              amount: amountPi.toFixed(7),
+            })
+          )
+          .addMemo(stellar.Memo.text(paymentData.identifier))
+          .setTimeout(60)
+          .build();
+
+        tx.sign(sourceKeypair);
+        const submitResult = await server.submitTransaction(tx);
+        const txid = submitResult.hash;
+
+        await fetch(
+          `https://api.minepi.com/v2/payments/${encodeURIComponent(paymentData.identifier)}/complete`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Key ${piApiKey}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({ txid }),
+            signal: AbortSignal.timeout(15_000),
+          }
+        );
+
+        res.json({
+          ok: true,
+          sandbox,
+          a2uOnChain: true,
+          receiptId: paymentData.identifier,
+          txid,
+          amountPi,
+          destination: resolvedDestination,
+          status: 'completed',
+          piUsername: verified.username,
+          processedAt: new Date().toISOString(),
+        });
+        return;
+      } catch (err) {
+        console.error('Pi A2U withdrawal error:', err);
+        res.status(502).json({
+          error:
+            err instanceof Error
+              ? `Pi blockchain payout failed: ${err.message}`
+              : 'Pi blockchain payout failed.',
+        });
+        return;
+      }
+    }
+
+    const receiptId = `${sandbox ? 'tpi' : 'pi'}_wd_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
     res.json({
       ok: true,
       sandbox,
+      a2uOnChain: false,
       receiptId,
       amountPi,
-      destination,
+      destination: resolvedDestination,
       status: 'completed',
       piUsername: verified?.username ?? null,
       processedAt: new Date().toISOString(),
@@ -900,8 +1216,8 @@ export function createApiApp(): express.Express {
       };
 
       const signed = signPiSession(verifiedUser);
-      setPiSessionCookie(res, signed);
-      res.json(verifiedUser);
+      setPiSessionCookie(req, res, signed);
+      res.json({ ...verifiedUser, sessionToken: signed });
     } catch (err) {
       console.error('Pi /v2/me request error:', err);
       res.status(502).json({ error: 'Unable to reach Pi Network verification service.' });
@@ -913,7 +1229,7 @@ export function createApiApp(): express.Express {
       res.status(403).json({ error: 'Invalid request origin.' });
       return;
     }
-    clearPiSessionCookie(res);
+    clearPiSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -1107,13 +1423,196 @@ export function createApiApp(): express.Express {
     const openAiKey = getConfiguredOpenAiApiKey();
     res.json({
       available: Boolean(apiKey),
+      liveVoiceAvailable: Boolean(apiKey),
       model: getConfiguredGeminiModel(),
+      liveModel: 'gemini-4-live',
       ttsModel: 'gemini-3.8-flash-lite-tts',
       imageProviders: {
         gemini: Boolean(apiKey),
         openai: Boolean(openAiKey),
       },
     });
+  });
+
+  app.post('/api/tutor/chat', async (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+
+    const apiKey = getConfiguredGeminiApiKey();
+    if (!apiKey) {
+      res.status(503).json({
+        error:
+          'Live AI Assistant backend is currently unconfigured. Set GEMINI_API_KEY in Settings > Secrets to enable Gemini chat.',
+        code: 'AI_UNAVAILABLE',
+      });
+      return;
+    }
+
+    const language = parseLanguage(req.body?.language);
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const contextSummary =
+      typeof req.body?.contextSummary === 'string' ? req.body.contextSummary.trim().slice(0, 600) : '';
+    const rawHistory: unknown[] = Array.isArray(req.body?.history)
+      ? (req.body.history as unknown[]).slice(-10)
+      : [];
+
+    if (!message || message.length > 4000) {
+      res.status(400).json({
+        error: 'Please enter a message between 1 and 4000 characters.',
+        code: 'INVALID_INPUT',
+      });
+      return;
+    }
+
+    const chatLanguageMap: Record<SupportedLanguage, string> = {
+      ar: 'Respond strictly in clear, fluent, natural Modern Standard Arabic (you may include short English technical/code terms in backticks where helpful). Be concise, warm, accurate, and encouraging.',
+      fr: 'Respond strictly in clear, natural French. Be concise, warm, accurate, and practical.',
+      es: 'Respond strictly in clear, natural Spanish. Be concise, warm, accurate, and practical.',
+      de: 'Respond strictly in clear, natural German. Be concise, warm, accurate, and practical.',
+      tr: 'Respond strictly in clear, natural Turkish. Be concise, warm, accurate, and practical.',
+      en: 'Respond in clear, fluent, natural English. Be concise, warm, accurate, and practical.',
+    };
+
+    const systemInstruction = [
+      'You are the SkillQuest AI Assistant & Personal Learning Coach.',
+      chatLanguageMap[language],
+      'Help learners understand concepts clearly, answer questions directly, give practical micro-examples, and guide their next step.',
+      contextSummary ? `Current Learner Context: ${contextSummary}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const mappedHistory = rawHistory
+      .filter(
+        (m): m is { role: string; content: string } =>
+          Boolean(m) &&
+          typeof (m as { role?: unknown }).role === 'string' &&
+          typeof (m as { content?: unknown }).content === 'string' &&
+          (m as { content: string }).content.trim().length > 0
+      )
+      .map((m) => ({
+        role: m.role === 'assistant' ? ('model' as const) : ('user' as const),
+        parts: [{ text: m.content.trim().slice(0, 1500) }],
+      }));
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          timeout: 30_000,
+          headers: { 'User-Agent': 'aistudio-build' },
+        },
+      });
+
+      const primaryModel = getConfiguredGeminiModel();
+      const modelsToTry =
+        primaryModel === 'gemini-4-hydrogen'
+          ? [primaryModel, 'gemini-3.1-flash-lite']
+          : [primaryModel];
+
+      let replyText = '';
+      let modelUsed = primaryModel;
+      let lastErr: unknown;
+
+      for (const modelName of modelsToTry) {
+        try {
+          const chatConfig: Record<string, unknown> = {
+            systemInstruction,
+            maxOutputTokens: 2048,
+          };
+          if (modelName === 'gemini-4-hydrogen') {
+            chatConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+          }
+
+          const chat = ai.chats.create({
+            model: modelName,
+            history: mappedHistory,
+            config: chatConfig,
+          });
+          const response = await chat.sendMessage({
+            message,
+            config: {
+              abortSignal: AbortSignal.timeout(25_000),
+            },
+          });
+          const text = (response.text ?? '').trim();
+          if (text) {
+            replyText = text;
+            modelUsed = modelName;
+            break;
+          }
+          throw new Error('Gemini returned an empty chat response.');
+        } catch (modelErr: unknown) {
+          lastErr = modelErr;
+          if (!isTransientHighDemandError(modelErr)) {
+            throw modelErr;
+          }
+        }
+      }
+
+      if (!replyText) {
+        throw lastErr ?? new Error('Unable to generate AI Assistant reply.');
+      }
+
+      const defaultPromptsMap: Record<SupportedLanguage, string[]> = {
+        ar: ['بسّط لي الفكرة بمثال عملي', 'اختبر فهمي بسؤال سريع', 'ما الخطوة التالية المناسبة؟'],
+        fr: ['Donne-moi un exemple concret', 'Teste ma compréhension', 'Quelle est la prochaine étape ?'],
+        es: ['Dame un ejemplo práctico', 'Pon a prueba lo aprendido', '¿Cuál es el siguiente paso?'],
+        de: ['Gib mir ein Praxisbeispiel', 'Teste mein Verständnis', 'Was ist der nächste Schritt?'],
+        tr: ['Pratik bir örnek ver', 'Anladığımı hızlıca test et', 'Sıradaki adım nedir?'],
+        en: ['Give me a practical example', 'Quiz me on this briefly', 'What should I learn next?'],
+      };
+
+      res.json({
+        reply: replyText,
+        suggestedPrompts: defaultPromptsMap[language],
+        model: modelUsed,
+      });
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'Unexpected Gemini API error.';
+      const errName = err instanceof Error ? err.name : '';
+      const lower = errMsg.toLowerCase();
+      if (
+        errName === 'TimeoutError' ||
+        errName === 'AbortError' ||
+        lower.includes('timeout') ||
+        lower.includes('aborted')
+      ) {
+        res.status(504).json({
+          error: 'AI Assistant timed out waiting for Gemini API. Please try again.',
+          code: 'AI_TIMEOUT',
+        });
+        return;
+      }
+      if (lower.includes('403') || lower.includes('permission') || lower.includes('api_key')) {
+        res.status(502).json({
+          error:
+            'Unable to authenticate with Gemini API. Please check your GEMINI_API_KEY in Settings > Secrets.',
+          code: 'API_KEY_INVALID',
+        });
+        return;
+      }
+      if (lower.includes('429') || lower.includes('quota') || lower.includes('resource_exhausted')) {
+        res.status(429).json({
+          error: 'Gemini API rate limit reached temporarily. Please wait a moment and try again.',
+          code: 'RATE_LIMITED',
+        });
+        return;
+      }
+      if (isTransientHighDemandError(err)) {
+        res.status(503).json({
+          error: 'Gemini AI is temporarily experiencing high demand. Please retry in a few seconds.',
+          code: 'HIGH_DEMAND',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: `AI Assistant request failed: ${errMsg}`,
+        code: 'UPSTREAM_ERROR',
+      });
+    }
   });
 
   app.post('/api/tutor/respond', async (req: Request, res: Response) => {
@@ -1135,7 +1634,44 @@ export function createApiApp(): express.Express {
     const mode = typeof req.body?.mode === 'string' ? req.body.mode : 'teach-me';
     const language = parseLanguage(req.body?.language);
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
-    const context = req.body?.context && typeof req.body.context === 'object' ? req.body.context : null;
+    const rawCtx = (req.body?.context && typeof req.body.context === 'object'
+      ? req.body.context
+      : {}) as Record<string, unknown>;
+    const context = {
+      learnerName: typeof rawCtx.learnerName === 'string' ? rawCtx.learnerName : undefined,
+      learnerLevel: typeof rawCtx.learnerLevel === 'number' ? rawCtx.learnerLevel : 1,
+      preferredDifficulty:
+        typeof rawCtx.preferredDifficulty === 'string' ? rawCtx.preferredDifficulty : 'beginner',
+      categoryId: typeof rawCtx.categoryId === 'string' ? rawCtx.categoryId : 'programming',
+      categoryName:
+        typeof rawCtx.categoryName === 'string' ? rawCtx.categoryName : 'SkillQuest Track',
+      subSkillId: typeof rawCtx.subSkillId === 'string' ? rawCtx.subSkillId : 'general',
+      subSkillName:
+        typeof rawCtx.subSkillName === 'string' ? rawCtx.subSkillName : 'General Learning',
+      learningPathTitle:
+        typeof rawCtx.learningPathTitle === 'string' ? rawCtx.learningPathTitle : 'SkillQuest Path',
+      moduleTitle: typeof rawCtx.moduleTitle === 'string' ? rawCtx.moduleTitle : 'Core Module',
+      lessonTitle:
+        typeof rawCtx.lessonTitle === 'string' ? rawCtx.lessonTitle : 'Interactive Session',
+      lessonObjectives: Array.isArray(rawCtx.lessonObjectives) ? rawCtx.lessonObjectives : [],
+      sessionCount: typeof rawCtx.sessionCount === 'number' ? rawCtx.sessionCount : 10,
+      sessionOutline: Array.isArray(rawCtx.sessionOutline) ? rawCtx.sessionOutline : [],
+      conceptSummary: typeof rawCtx.conceptSummary === 'string' ? rawCtx.conceptSummary : '',
+      practicalExample:
+        typeof rawCtx.practicalExample === 'string' ? rawCtx.practicalExample : '',
+      exerciseTitle:
+        typeof rawCtx.exerciseTitle === 'string' ? rawCtx.exerciseTitle : 'Practice Task',
+      exercisePrompt: typeof rawCtx.exercisePrompt === 'string' ? rawCtx.exercisePrompt : '',
+      learnerNotes: typeof rawCtx.learnerNotes === 'string' ? rawCtx.learnerNotes : undefined,
+      completedLessonIds: Array.isArray(rawCtx.completedLessonIds)
+        ? rawCtx.completedLessonIds
+        : [],
+      completedQuestIds: Array.isArray(rawCtx.completedQuestIds) ? rawCtx.completedQuestIds : [],
+      recentQuizScores:
+        rawCtx.recentQuizScores && typeof rawCtx.recentQuizScores === 'object'
+          ? rawCtx.recentQuizScores
+          : {},
+    };
     const memory =
       req.body?.learningMemory && typeof req.body.learningMemory === 'object'
         ? req.body.learningMemory
@@ -1148,14 +1684,6 @@ export function createApiApp(): express.Express {
       res.status(400).json({
         error: 'Please enter a message between 1 and 4000 characters.',
         code: 'INVALID_INPUT',
-      });
-      return;
-    }
-
-    if (!context) {
-      res.status(400).json({
-        error: 'Learning context is required for AI Mentor guidance.',
-        code: 'MISSING_CONTEXT',
       });
       return;
     }
@@ -1259,7 +1787,7 @@ export function createApiApp(): express.Express {
         TUTOR_RESPONSE_SCHEMA
       );
 
-      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const parsed = safeJsonParseObject(rawText);
       const rawBoard =
         parsed.boardContent && typeof parsed.boardContent === 'object'
           ? { ...(parsed.boardContent as Record<string, unknown>) }
@@ -1729,7 +2257,7 @@ export function createApiApp(): express.Express {
         TUTOR_EVALUATION_SCHEMA
       );
 
-      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      const parsed = safeJsonParseObject(rawText);
       res.json({
         ...parsed,
         model: modelUsed,
@@ -1869,8 +2397,15 @@ export function createApiApp(): express.Express {
     const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
     const text = stripTextForSpeech(rawText).slice(0, 2800);
     const language = parseLanguage(req.body?.language);
-    // Lock strictly to ONE consistent natural male educator voice across all languages
-    const voiceName = 'Charon';
+    const requestedVoice = req.body?.voiceName;
+    const voiceName: 'Zephyr' | 'Kore' | 'Puck' | 'Fenrir' | 'Charon' =
+      requestedVoice === 'Zephyr' ||
+      requestedVoice === 'Kore' ||
+      requestedVoice === 'Puck' ||
+      requestedVoice === 'Fenrir' ||
+      requestedVoice === 'Charon'
+        ? requestedVoice
+        : 'Zephyr';
 
     if (!text) {
       res.status(400).json({
@@ -1917,7 +2452,9 @@ export function createApiApp(): express.Express {
     const synthesisWork = (async (): Promise<{ audioBase64: string; model: string }> => {
       const ttsAi = getCachedTtsClient(apiKey);
       const uniformStylePrompt =
-        'Warm, calm, articulate human male educator speaking clearly with authentic native pronunciation, steady pacing, and natural conversational pauses—never robotic or rushed.';
+        language === 'ar'
+          ? 'Fluent, bright, eloquent Modern Standard Arabic educator voice: natural native articulation, crisp consonants, smooth connected phrasing without hesitation, warm and engaging teaching tone.'
+          : 'Fluent, articulate, natural human educator voice: lively conversational rhythm, clear native pronunciation, warm engaging cadence—never stiff, monotone, or robotic.';
 
       const candidateModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
       let base64Audio: string | undefined;
@@ -1973,8 +2510,8 @@ export function createApiApp(): express.Express {
           } catch (attemptErr: unknown) {
             lastTtsErr = attemptErr;
             if (isQuotaExhaustedError(attemptErr)) {
-              // Immediately place quota-exhausted model on 10-minute cooldown so audio playback never stalls retrying 429
-              ttsModelCooldownUntil.set(modelName, Date.now() + 10 * 60 * 1000);
+              // Brief 25-second cooldown so transient free-tier throttling recovers without silencing the session
+              ttsModelCooldownUntil.set(modelName, Date.now() + 25_000);
               break;
             }
             if (!isTransientHighDemandError(attemptErr)) {

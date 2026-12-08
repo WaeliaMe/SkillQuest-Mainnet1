@@ -126,6 +126,8 @@ const ALLOWED_USER_DOC_KEYS = new Set<string>([
   'skillTokens',
   'miningStreakDays',
   'lastMiningClaimDate',
+  'miningSessionStartedAt',
+  'miningSessionEndsAt',
   'miningPowerLevel',
   'tokenHistory',
   'testPiBalance',
@@ -344,15 +346,16 @@ function safePiDecimal(val: unknown, fallback = 0): number {
 
 function sanitizeWalletHistory(raw: unknown): NonNullable<LearnerProfile['walletHistory']> {
   if (!Array.isArray(raw)) return [];
-  const validTypes = new Set(['deposit', 'withdraw', 'entry', 'subscription', 'refund']);
+  const validTypes = new Set(['deposit', 'withdraw', 'subscription', 'refund']);
   const validStatus = new Set(['completed', 'pending', 'cancelled']);
   return raw
     .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .filter((item) => String(item.type) !== 'entry')
     .slice(0, 50)
     .map((item) => {
       const tx: NonNullable<LearnerProfile['walletHistory']>[number] = {
         id: String(item.id || `wtx-${Date.now()}`).slice(0, 64),
-        type: (validTypes.has(String(item.type)) ? item.type : 'entry') as NonNullable<
+        type: (validTypes.has(String(item.type)) ? item.type : 'deposit') as NonNullable<
           LearnerProfile['walletHistory']
         >[number]['type'],
         amountPi: safePiDecimal(item.amountPi, 0),
@@ -360,7 +363,7 @@ function sanitizeWalletHistory(raw: unknown): NonNullable<LearnerProfile['wallet
           | 'completed'
           | 'pending'
           | 'cancelled',
-        note: String(item.note || 'Test-Pi transaction').slice(0, 160),
+        note: String(item.note || 'Pi Network transaction').slice(0, 160),
         createdAt: String(item.createdAt || new Date().toISOString()).slice(0, 40),
       };
       if (typeof item.counterparty === 'string' && item.counterparty.trim()) {
@@ -371,6 +374,9 @@ function sanitizeWalletHistory(raw: unknown): NonNullable<LearnerProfile['wallet
       }
       if (typeof item.txid === 'string' && item.txid.trim()) {
         tx.txid = item.txid.trim().slice(0, 160);
+      }
+      if (typeof item.a2uOnChain === 'boolean') {
+        tx.a2uOnChain = item.a2uOnChain;
       }
       return tx;
     });
@@ -383,11 +389,35 @@ function sanitizeSubscription(raw: unknown): LearnerProfile['subscription'] {
     s.status === 'active' || s.status === 'expired' || s.status === 'cancelled'
       ? s.status
       : 'active';
-  const paymentMethod = s.paymentMethod === 'pi_sdk' ? 'pi_sdk' : 'test_pi_wallet';
+  const paymentMethod =
+    s.paymentMethod === 'pi_sdk'
+      ? 'pi_sdk'
+      : s.paymentMethod === 'pi_wallet'
+        ? 'pi_wallet'
+        : 'test_pi_wallet';
+  const amountPi = safePiDecimal(s.amountPi, 0.0569);
+  const rawTier = typeof s.tierId === 'string' ? s.tierId : '';
+  const tierId =
+    rawTier === 'starter' || rawTier === 'growth' || rawTier === 'pro'
+      ? rawTier
+      : amountPi >= 0.3
+        ? 'pro'
+        : amountPi >= 0.085
+          ? 'growth'
+          : 'starter';
+  const planId =
+    s.planId === 'starter_monthly' || s.planId === 'growth_monthly' || s.planId === 'pro_monthly'
+      ? s.planId
+      : tierId === 'pro'
+        ? 'pro_monthly'
+        : tierId === 'growth'
+          ? 'growth_monthly'
+          : 'starter_monthly';
   const clean: NonNullable<LearnerProfile['subscription']> = {
-    planId: 'pro_monthly',
+    tierId,
+    planId,
     status,
-    amountPi: safePiDecimal(s.amountPi, 5),
+    amountPi,
     startedAt: String(s.startedAt || new Date().toISOString()).slice(0, 40),
     expiresAt: String(s.expiresAt || new Date().toISOString()).slice(0, 40),
     paymentMethod,
@@ -530,8 +560,8 @@ export async function ensureFirestoreUserProfile(
         ),
         xp: Math.max(typeof data.xp === 'number' ? data.xp : 0, profile.xp),
         skillTokens: Math.max(
-          typeof data.skillTokens === 'number' ? Math.max(0, data.skillTokens) : 0,
-          profile.skillTokens ?? 0
+          safePiDecimal(data.skillTokens, 0),
+          safePiDecimal(profile.skillTokens, 0)
         ),
         miningStreakDays: Math.max(
           typeof data.miningStreakDays === 'number' ? Math.max(0, data.miningStreakDays) : 0,
@@ -541,6 +571,14 @@ export async function ensureFirestoreUserProfile(
           typeof data.lastMiningClaimDate === 'string' && data.lastMiningClaimDate
             ? data.lastMiningClaimDate
             : profile.lastMiningClaimDate,
+        miningSessionStartedAt:
+          typeof data.miningSessionStartedAt === 'string' && data.miningSessionStartedAt
+            ? data.miningSessionStartedAt
+            : profile.miningSessionStartedAt ?? null,
+        miningSessionEndsAt:
+          typeof data.miningSessionEndsAt === 'string' && data.miningSessionEndsAt
+            ? data.miningSessionEndsAt
+            : profile.miningSessionEndsAt ?? null,
         miningPowerLevel: Math.max(
           typeof data.miningPowerLevel === 'number' ? Math.max(1, data.miningPowerLevel) : 1,
           profile.miningPowerLevel ?? 1
@@ -658,13 +696,21 @@ function buildFirestoreUserPayload(
     activeSubSkillId: (profile.activeSubSkillId || '').slice(0, 80),
     onboardingCompleted: Boolean(profile.onboardingCompleted),
     xp: safeInt(profile.xp, 0, 0, 10000000),
-    skillTokens: safeInt(profile.skillTokens, 0, 0, 10000000),
+    skillTokens: safePiDecimal(profile.skillTokens, 0),
     miningStreakDays: safeInt(profile.miningStreakDays, 0, 0, 10000),
     lastMiningClaimDate: (profile.lastMiningClaimDate || '').slice(0, 20),
+    miningSessionStartedAt:
+      typeof profile.miningSessionStartedAt === 'string'
+        ? profile.miningSessionStartedAt.slice(0, 48)
+        : null,
+    miningSessionEndsAt:
+      typeof profile.miningSessionEndsAt === 'string'
+        ? profile.miningSessionEndsAt.slice(0, 48)
+        : null,
     miningPowerLevel: safeInt(profile.miningPowerLevel, 1, 1, 1000),
     tokenHistory: (profile.tokenHistory ?? []).slice(0, 50).map((tx) => ({
       id: String(tx.id || '').slice(0, 64),
-      amount: safeInt(tx.amount, 0, 0, 100000),
+      amount: safePiDecimal(tx.amount, 0),
       source: String(tx.source || 'mining').slice(0, 24),
       label: String(tx.label || '').slice(0, 120),
       createdAt: String(tx.createdAt || '').slice(0, 40),
@@ -704,6 +750,8 @@ function buildFirestoreUserPayload(
       .slice(0, 40),
     weeklyDays: (profile.weeklyDays ?? []).slice(0, 7).map((d) => ({
       day: String(d?.day || '').slice(0, 24),
+      ...(d?.dateKey ? { dateKey: String(d.dateKey).slice(0, 20) } : {}),
+      ...(d?.status ? { status: String(d.status).slice(0, 16) } : {}),
       minutes: safeInt(d?.minutes, 0, 0, 10000),
       completed: Boolean(d?.completed),
     })),

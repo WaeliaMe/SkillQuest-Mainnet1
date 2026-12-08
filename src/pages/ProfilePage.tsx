@@ -4,7 +4,7 @@ import {
   Copy,
   LogIn,
   LogOut,
-  RotateCcw,
+  Mail,
   Share2,
   ShieldCheck,
   Wallet,
@@ -33,6 +33,7 @@ import {
 import { getUiCopy } from '../lib/i18n';
 import { translateTriOrMulti } from '../lib/languages';
 import { buildPiNetProfileUrl, copyTextSafely } from '../lib/shareLinks';
+import { getSubscriptionPlan } from '../lib/subscriptions';
 import { PiSignInButton, usePiUser } from '../pi/PiAuth';
 
 const RANK_TIER_SHOWCASE = [
@@ -48,10 +49,9 @@ export function ProfilePage({ onOpenLogin }: { onOpenLogin?: () => void }) {
     profile,
     levelInfo,
     preferredLanguage,
-    resetCurrentProfile,
     navigate,
     showToast,
-    isProSubscribed,
+    effectiveSubscriptionTier,
   } = useSkillQuest();
   const { isAuthenticated, googleUser, user: authUser, signOut } = useAuth();
   const { user: piUser, isSandboxMode, signOut: piSignOut } = usePiUser();
@@ -59,6 +59,7 @@ export function ProfilePage({ onOpenLogin }: { onOpenLogin?: () => void }) {
 
   const isSignedIn = isAuthenticated || Boolean(piUser);
   const connectedEmail = googleUser?.email || authUser?.email || null;
+  const activeTierPlan = getSubscriptionPlan(effectiveSubscriptionTier);
 
   const ui = getUiCopy(preferredLanguage);
   const t = (map: { en: string; ar: string; fr: string; es: string; de: string; tr: string }) =>
@@ -181,16 +182,26 @@ export function ProfilePage({ onOpenLogin }: { onOpenLogin?: () => void }) {
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-num tabular-nums text-[#7DD3FC]">
-                {(profile.skillTokens ?? 0).toLocaleString()} {ui.common.sqt}
+                {(profile.skillTokens ?? 0).toLocaleString(undefined, {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 4,
+                })}{' '}
+                {ui.common.sqt}
               </span>
               <span aria-hidden="true">·</span>
               <span className="font-mono-num tabular-nums text-[#FBBF24]">
-                {(profile.testPiBalance ?? 0).toFixed(2)} {isSandboxMode ? 'Test-π' : 'π'}
+                {Number((profile.testPiBalance ?? 0).toFixed(4))} {isSandboxMode ? 'Test-π' : 'π'}
               </span>
-              {isProSubscribed && (
+              {activeTierPlan && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="font-mono-num font-bold text-[#B6F36A]">PRO</span>
+                  <span className="font-mono-num font-bold text-[#B6F36A]">
+                    {activeTierPlan.id === 'pro'
+                      ? 'PRO LIVE'
+                      : activeTierPlan.id === 'growth'
+                        ? 'GROWTH'
+                        : 'STARTER'}
+                  </span>
                 </>
               )}
             </div>
@@ -202,54 +213,37 @@ export function ProfilePage({ onOpenLogin }: { onOpenLogin?: () => void }) {
           </div>
         </div>
 
-        {/* Share & Account Actions */}
+        {/* Share & Wallet Actions (Real Account Progress Preserved — No Reset) */}
         <div className="flex flex-col items-start lg:items-end gap-3 shrink-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => navigate('wallet')}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#F59E0B]/45 bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 text-xs font-semibold text-[#FDE68A] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <Wallet className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{ui.nav.wallet}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyShareLink}
-                className="sq-btn-primary min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap"
-              >
-                <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>
-                  {t({
-                    en: 'Share Portfolio',
-                    ar: 'مشاركة المعرض',
-                    fr: 'Partager le portfolio',
-                    es: 'Compartir portafolio',
-                    de: 'Portfolio teilen',
-                    tr: 'Portföyü Paylaş',
-                  })}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={resetCurrentProfile}
-                className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#8B5CF6]/25 bg-[#0D1322] hover:border-[#8B5CF6]/60 text-xs font-medium text-[#9CA3AF] hover:text-[#F3F4F6] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>
-                  {t({
-                    en: 'Reset Progress',
-                    ar: 'إعادة تعيين التقدّم',
-                    fr: 'Réinitialiser',
-                    es: 'Restablecer',
-                    de: 'Zurücksetzen',
-                    tr: 'Sıfırla',
-                  })}
-                </span>
-              </button>
-            </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => navigate('wallet')}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-[#F59E0B]/45 bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 text-xs font-semibold text-[#FDE68A] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Wallet className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{ui.nav.wallet}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyShareLink}
+              className="sq-btn-primary min-h-[42px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {t({
+                  en: 'Share Portfolio',
+                  ar: 'مشاركة المعرض',
+                  fr: 'Partager le portfolio',
+                  es: 'Compartir portafolio',
+                  de: 'Portfolio teilen',
+                  tr: 'Portföyü Paylaş',
+                })}
+              </span>
+            </button>
           </div>
         </div>
+      </div>
 
       {/* Account Session & Sign-In / Sign-Out Card */}
       <section className="rounded-2xl border border-[#8B5CF6]/30 bg-[#0A1024]/95 p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -279,18 +273,18 @@ export function ProfilePage({ onOpenLogin }: { onOpenLogin?: () => void }) {
             </p>
             <p className="text-xs text-[#9CA3AF] truncate mt-0.5" dir="ltr">
               {connectedEmail && piUser
-                ? `${connectedEmail} · @${piUser.username}`
+                ? `${connectedEmail} · @${piUser.username} · Cloud Synced`
                 : connectedEmail
-                  ? connectedEmail
+                  ? `${connectedEmail} · Google Cloud Sync`
                   : piUser
-                    ? `Pi Network: @${piUser.username}`
+                    ? `@${piUser.username} · Pi Network Cloud Sync`
                     : t({
-                        en: 'Guest mode — sign in with Google, Email, or Pi Network',
-                        ar: 'وضع الضيف — سجّل الدخول عبر Google أو البريد أو Pi Network',
-                        fr: 'Mode invité — connectez Google, e-mail ou Pi Network',
-                        es: 'Modo invitado — inicia sesión con Google, correo o Pi Network',
-                        de: 'Gastmodus — melde dich mit Google, E-Mail oder Pi an',
-                        tr: 'Misafir modu — Google, e-posta veya Pi Network ile giriş yap',
+                        en: 'Sign in with Pi Network, Google, or Email to sync progress across devices',
+                        ar: 'سجّل الدخول عبر Pi Network أو Google أو البريد لمزامنة تقدمك وحفظه دائماً',
+                        fr: 'Connectez Pi Network, Google ou e-mail pour synchroniser vos progrès',
+                        es: 'Inicia sesión con Pi Network, Google o correo para sincronizar tus datos',
+                        de: 'Melde dich mit Pi, Google oder E-Mail für Cloud-Sync an',
+                        tr: 'İlerlemeyi senkronize etmek için Pi, Google veya e-posta ile giriş yap',
                       })}
             </p>
           </div>
@@ -706,6 +700,56 @@ export function ProfilePage({ onOpenLogin }: { onOpenLogin?: () => void }) {
               unlocked={profile.unlockedAchievementIds.includes(ach.id)}
             />
           ))}
+        </div>
+      </section>
+
+      {/* Official In-App Support & Account Help */}
+      <section className="rounded-2xl border border-white/10 bg-[#0A1024] p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <p className="font-display text-sm sm:text-base font-bold text-[#F3F4F6]">
+            {t({
+              en: 'SkillQuest Pioneer Support',
+              ar: 'مركز دعم الرواد — SkillQuest',
+              fr: 'Assistance SkillQuest',
+              es: 'Soporte SkillQuest',
+              de: 'SkillQuest-Support',
+              tr: 'SkillQuest Destek',
+            })}
+          </p>
+          <p className="text-xs text-[#9CA3AF]">
+            {t({
+              en: 'Official Email: support@skill-quest.app · Pi Network Handle: @waeliame',
+              ar: 'البريد الرسمي: support@skill-quest.app · حساب Pi العام: @waeliame',
+              fr: 'E-mail officiel : support@skill-quest.app · Pi : @waeliame',
+              es: 'Correo oficial: support@skill-quest.app · Pi: @waeliame',
+              de: 'Offizielle E-Mail: support@skill-quest.app · Pi: @waeliame',
+              tr: 'Resmî E-posta: support@skill-quest.app · Pi: @waeliame',
+            })}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <a
+            href="mailto:support@skill-quest.app"
+            dir="ltr"
+            className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-white/15 bg-[#0D1326] hover:border-[#B6F36A]/55 text-xs font-mono-num text-[#F3F4F6] inline-flex items-center gap-1.5"
+          >
+            <Mail className="w-3.5 h-3.5 text-[#B6F36A]" aria-hidden="true" />
+            <span>support@skill-quest.app</span>
+          </a>
+          <button
+            type="button"
+            onClick={() => navigate('privacy')}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-white/12 bg-[#0D1326] hover:border-[#38BDF8]/55 text-xs font-medium text-[#CBD5E1]"
+          >
+            {ui.nav.privacyPolicy}
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate('terms')}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-white/12 bg-[#0D1326] hover:border-[#38BDF8]/55 text-xs font-medium text-[#CBD5E1]"
+          >
+            {ui.nav.termsOfService}
+          </button>
         </div>
       </section>
     </div>

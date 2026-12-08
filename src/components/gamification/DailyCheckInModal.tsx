@@ -17,6 +17,7 @@ import {
 import { useSkillQuest } from '../../context/SkillQuestContext';
 import { getUiCopy, translateDay } from '../../lib/i18n';
 import { translateTriOrMulti } from '../../lib/languages';
+import { getXpMultiplierForSubscription } from '../../lib/subscriptions';
 import { type PiBenefitType, usePiUser } from '../../pi/PiAuth';
 import type { LearningLanguage } from '../../types/skillquest';
 import { AssetIcon } from '../ui/AssetKitPrimitives';
@@ -29,13 +30,15 @@ interface DailyCheckInModalProps {
 export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
   const {
     profile,
+    todayDateKey,
     hasClaimedDailyToday,
     claimDailyReward,
     repairMissedDay,
     claimAdBonusXp,
     remainingDailyAdBonuses,
     preferredLanguage,
-    isProSubscribed,
+    activeSubscription,
+    effectiveSubscriptionTier,
     navigate,
     showToast,
   } = useSkillQuest();
@@ -64,17 +67,23 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
   const copy = getUiCopy(preferredLanguage);
 
   const weeklyDays = profile.weeklyDays;
-  const firstIncompleteIdx = weeklyDays.findIndex((d) => !d.completed);
-  const todayIndex = firstIncompleteIdx >= 0 ? firstIncompleteIdx : weeklyDays.length - 1;
+  const xpMultiplier = getXpMultiplierForSubscription(activeSubscription);
   const baseBonusXp = profile.streakDays >= 6 ? 75 : 35;
-  const dailyBonusXp = isProSubscribed ? Math.round(baseBonusXp * 1.25) : baseBonusXp;
-  const adBonusXpAmount = isProSubscribed ? 38 : 30;
-  const completedDaysCount = weeklyDays.filter((d) => d.completed).length;
+  const dailyBonusXp = Math.round(baseBonusXp * xpMultiplier);
+  const day7BonusXp = Math.round(75 * xpMultiplier);
+  const adBonusXpAmount = Math.round(30 * xpMultiplier);
+  const completedDaysCount = weeklyDays.filter(
+    (d) => d.completed || d.status === 'claimed' || d.status === 'repaired'
+  ).length;
 
-  const highestCompletedIdx = weeklyDays.reduce(
-    (acc, d, idx) => (d.completed ? idx : acc),
-    -1
-  );
+  const tierTag =
+    effectiveSubscriptionTier === 'pro'
+      ? '+25% PRO LIVE'
+      : effectiveSubscriptionTier === 'growth'
+        ? '+15% GROWTH'
+        : effectiveSubscriptionTier === 'starter'
+          ? '+5% STARTER'
+          : '';
 
   const handleWatchAdAndRepair = async (dayIndex: number) => {
     setNoticeText(null);
@@ -86,7 +95,7 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
           adResult.reason ||
             t({
               en: 'Open SkillQuest inside Pi Browser to complete verification and repair this missed day.',
-              ar: 'افتح التطبيق داخل متصفح Pi Browser لإتمام التحقق وترقيع اليوم الفائت.',
+              ar: 'افتح التطبيق داخل متصفح Pi Browser لإتمام التحقق وتعويض هذا اليوم الفائت.',
               fr: 'Ouvrez SkillQuest dans Pi Browser pour valider et réparer ce jour.',
               es: 'Abre SkillQuest en Pi Browser para verificar y reparar este día.',
               de: 'Öffne SkillQuest im Pi Browser, um diesen Tag zu retten.',
@@ -197,13 +206,13 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                   {completedDaysCount}/7 {copy.common.days}
                 </span>
                 <span className="text-[#6B7280]" aria-hidden="true">·</span>
-                <span className="text-[#7DD3FC]">
-                  {(profile.testPiBalance ?? 0).toFixed(2)} {isSandboxMode ? 'Test-π' : 'π'}
+                <span className="text-[#7DD3FC]" dir="ltr">
+                  {(profile.testPiBalance ?? 0).toFixed(4)} {isSandboxMode ? 'Test-π' : 'π'}
                 </span>
-                {isProSubscribed && (
+                {tierTag && (
                   <>
                     <span className="text-[#6B7280]" aria-hidden="true">·</span>
-                    <span className="text-[#B6F36A]">PRO +25% XP</span>
+                    <span className="text-[#B6F36A]">{tierTag}</span>
                   </>
                 )}
               </p>
@@ -222,12 +231,12 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
               </h2>
               <p className="text-xs sm:text-sm text-[#9CA3AF]">
                 {t({
-                  en: `Claim your daily XP reward, repair any missed day, or open your ${isSandboxMode ? 'Test-Pi' : 'Pi'} Wallet.`,
-                  ar: `سجّل حضورك اليومي لحصد النقاط، ورمّم أي يوم فائت، أو انتقل إلى محفظة ${isSandboxMode ? 'Test-Pi' : 'Pi'}.`,
-                  fr: 'Réclamez vos XP quotidiens, réparez un jour manqué ou ouvrez votre portefeuille.',
-                  es: `Reclama tu XP diario, repara días perdidos o abre tu billetera ${isSandboxMode ? 'Test-Pi' : 'Pi'}.`,
-                  de: 'Sichere tägliche XP, stelle verpasste Tage wieder her oder öffne dein Wallet.',
-                  tr: `Günlük XP ödülünü al, kaçan günü onar veya ${isSandboxMode ? 'Test-Pi' : 'Pi'} cüzdanını aç.`,
+                  en: 'Strictly synced to your real calendar: claim today once, and repair any missed past day by watching a verified Pi Ad.',
+                  ar: 'متزامن بدقة مع تاريخ اليوم الفعلي: سجّل حضورك مرة واحدة يومياً، وعوّض أي يوم فائت عبر مشاهدة إعلان Pi موثق.',
+                  fr: 'Synchronisé sur le calendrier réel : validez une fois par jour et réparez un jour manqué via une annonce Pi.',
+                  es: 'Sincronizado con el calendario real: reclama hoy una vez y repara días pasados viendo un anuncio Pi.',
+                  de: 'Echtzeit-Kalendersynchronisierung: heute einmal abholen und verpasste Tage per Pi-Ad retten.',
+                  tr: 'Gerçek takvimle senkronize: günde bir kez giriş yapın, kaçan günleri Pi Reklamı izleyerek telafi edin.',
                 })}
               </p>
             </div>
@@ -261,7 +270,7 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                 de: 'Heutige Belohnung',
                 tr: 'Bugünkü Giriş Ödülü',
               })}
-              {isProSubscribed ? ' · +25% PRO' : ''}
+              {tierTag ? ` · ${tierTag}` : ''}
             </p>
             <p className="text-xl sm:text-2xl font-display font-extrabold text-[#F8FAFC] tabular-nums">
               +{dailyBonusXp} {copy.common.xp}
@@ -269,8 +278,8 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                 {profile.streakDays >= 6
                   ? `· ${copy.checkIn.chestReady}`
                   : `· ${t({
-                      en: 'Keep your 7-day cadence unbroken',
-                      ar: 'واصل السلسلة لفتح مكافأة اليوم السابع',
+                      en: 'Keep your 7-day calendar streak unbroken',
+                      ar: 'واصل التسجيل اليومي لفتح مكافأة اليوم السابع',
                       fr: 'Maintenez votre série active sur 7 jours',
                       es: 'Mantén activa tu racha de 7 días',
                       de: 'Halte deine 7-Tage-Serie aufrecht',
@@ -365,54 +374,48 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
           </div>
         </div>
 
-        {/* 7-Day Cadence Grid */}
+        {/* Calendar-Synced 7-Day Cadence Grid */}
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h3 className="font-display text-base font-bold text-[#F8FAFC]">
               {t({
-                en: '7-Day Check-In Cycle',
-                ar: 'دورة الحضور الأسبوعية (7 أيام)',
-                fr: 'Cycle hebdomadaire de 7 jours',
-                es: 'Ciclo semanal de 7 días',
-                de: '7-Tage Check-in-Zyklus',
-                tr: '7 Günlük Giriş Döngüsü',
+                en: '7-Day Real Calendar Check-In',
+                ar: 'التقويم الأسبوعي الفعلي (7 أيام)',
+                fr: 'Calendrier hebdomadaire réel (7 jours)',
+                es: 'Calendario semanal real (7 días)',
+                de: 'Echter 7-Tage-Kalender',
+                tr: '7 Günlük Gerçek Takvim',
               })}
             </h3>
             <span className="font-mono-num text-xs text-[#9CA3AF] tabular-nums">
               {t({
-                en: `Repaired: ${profile.repairedDaysCount ?? 0} · Day 7 chest: +${
-                  isProSubscribed ? 94 : 75
-                } XP`,
-                ar: `أيام مرمّمة: ${profile.repairedDaysCount ?? 0} · مكافأة اليوم السابع: +${
-                  isProSubscribed ? 94 : 75
-                } XP`,
-                fr: `Réparés : ${profile.repairedDaysCount ?? 0} · Jour 7 : +${
-                  isProSubscribed ? 94 : 75
-                } XP`,
-                es: `Reparados: ${profile.repairedDaysCount ?? 0} · Día 7: +${
-                  isProSubscribed ? 94 : 75
-                } XP`,
-                de: `Repariert: ${profile.repairedDaysCount ?? 0} · Tag 7: +${
-                  isProSubscribed ? 94 : 75
-                } XP`,
-                tr: `Onarılan: ${profile.repairedDaysCount ?? 0} · 7. Gün: +${
-                  isProSubscribed ? 94 : 75
-                } XP`,
+                en: `Repaired: ${profile.repairedDaysCount ?? 0} · Day 7 chest: +${day7BonusXp} XP`,
+                ar: `أيام معوّضة: ${profile.repairedDaysCount ?? 0} · مكافأة اليوم السابع: +${day7BonusXp} XP`,
+                fr: `Réparés : ${profile.repairedDaysCount ?? 0} · Jour 7 : +${day7BonusXp} XP`,
+                es: `Reparados: ${profile.repairedDaysCount ?? 0} · Día 7: +${day7BonusXp} XP`,
+                de: `Repariert: ${profile.repairedDaysCount ?? 0} · Tag 7: +${day7BonusXp} XP`,
+                tr: `Onarılan: ${profile.repairedDaysCount ?? 0} · 7. Gün: +${day7BonusXp} XP`,
               })}
             </span>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5">
             {weeklyDays.map((d, idx) => {
-              const isMissed = !d.completed && (idx < highestCompletedIdx || idx < todayIndex);
-              const isTodayTarget = !d.completed && !isMissed && idx === todayIndex;
+              const isCompleted = d.completed || d.status === 'claimed' || d.status === 'repaired';
+              const isMissed =
+                !isCompleted &&
+                (d.status === 'missed' || (Boolean(d.dateKey) && d.dateKey! < todayDateKey));
+              const isTodayTarget =
+                !isCompleted &&
+                !isMissed &&
+                (d.dateKey ? d.dateKey === todayDateKey : false);
               const isRepairingThis = repairingIdx === idx;
 
               return (
                 <div
-                  key={d.day}
+                  key={d.dateKey || d.day}
                   className={`rounded-2xl border p-3 flex flex-col items-center justify-between gap-2.5 text-center min-h-[144px] ${
-                    d.completed
+                    isCompleted
                       ? 'border-[#B6F36A]/50 bg-[#102124] text-[#F8FAFC]'
                       : isMissed
                         ? 'border-amber-400/50 bg-[#211A0E] text-[#FEF3C7]'
@@ -421,11 +424,18 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                           : 'border-white/10 bg-[#0B1122] text-[#9CA3AF]'
                   }`}
                 >
-                  <p className="font-display text-xs font-bold">
-                    {translateDay(d.day, preferredLanguage)}
-                  </p>
+                  <div>
+                    <p className="font-display text-xs font-bold">
+                      {translateDay(d.day, preferredLanguage)}
+                    </p>
+                    {d.dateKey && (
+                      <p className="text-[10px] font-mono-num opacity-65 tabular-nums mt-0.5" dir="ltr">
+                        {d.dateKey.slice(5)}
+                      </p>
+                    )}
+                  </div>
 
-                  {d.completed ? (
+                  {isCompleted ? (
                     <div className="w-9 h-9 rounded-full bg-[#B6F36A]/18 border border-[#B6F36A]/60 flex items-center justify-center text-[#B6F36A]">
                       <Check className="w-4 h-4 stroke-[2.5]" />
                     </div>
@@ -439,7 +449,7 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                     </div>
                   )}
 
-                  {d.completed ? (
+                  {isCompleted ? (
                     <span className="text-[11px] font-mono-num text-[#B6F36A] tabular-nums">
                       {d.minutes}{isRtl ? 'د' : 'm'} · {copy.checkIn.done}
                     </span>
@@ -457,12 +467,12 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                       )}
                       <span>
                         {t({
-                          en: 'Repair Day',
-                          ar: 'ترقيع اليوم',
-                          fr: 'Réparer',
-                          es: 'Reparar',
-                          de: 'Reparieren',
-                          tr: 'Onar',
+                          en: 'Repair via Ad',
+                          ar: 'تعويض بإعلان',
+                          fr: 'Réparer (Ad)',
+                          es: 'Reparar (Ad)',
+                          de: 'Per Ad retten',
+                          tr: 'Reklamla Onar',
                         })}
                       </span>
                     </button>
@@ -479,7 +489,7 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                     </span>
                   ) : (
                     <span className="text-[11px] font-mono-num opacity-75 tabular-nums">
-                      {idx === 6 ? `+${isProSubscribed ? 94 : 75} XP` : `${copy.checkIn.dayPrefix} ${idx + 1}`}
+                      {idx === 6 ? `+${day7BonusXp} XP` : `${copy.checkIn.dayPrefix} ${idx + 1}`}
                     </span>
                   )}
                 </div>
@@ -488,7 +498,7 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
           </div>
         </div>
 
-        {/* Bottom Row: Test-Pi Perks + Pi Notifications */}
+        {/* Bottom Row: Pi Perks + Pi Notifications */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 pt-4 border-t border-white/10">
           <div className="lg:col-span-7 rounded-2xl border border-[#F59E0B]/30 bg-[#0B1024] p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -497,11 +507,11 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                 <h4 className="font-display text-sm font-bold text-[#F8FAFC]">
                   {t({
                     en: `Pi Network Boosts (${isSandboxMode ? 'Sandbox' : 'Mainnet'})`,
-                    ar: `تعزيزات ${isSandboxMode ? 'Test-Pi' : 'Pi'} والاشتراك الشهري`,
-                    fr: `Boosts ${isSandboxMode ? 'Test-Pi' : 'Pi'} & Abonnement`,
-                    es: `Mejoras ${isSandboxMode ? 'Test-Pi' : 'Pi'} y Suscripción`,
-                    de: `${isSandboxMode ? 'Test-Pi' : 'Pi'}-Boosts & Abo`,
-                    tr: `${isSandboxMode ? 'Test-Pi' : 'Pi'} Güçlendirmeleri ve Abonelik`,
+                    ar: `تعزيزات ${isSandboxMode ? 'Test-Pi' : 'Pi'} والباقات الشهرية`,
+                    fr: `Boosts ${isSandboxMode ? 'Test-Pi' : 'Pi'} & Plans`,
+                    es: `Mejoras ${isSandboxMode ? 'Test-Pi' : 'Pi'} y Planes`,
+                    de: `${isSandboxMode ? 'Test-Pi' : 'Pi'}-Boosts & Pläne`,
+                    tr: `${isSandboxMode ? 'Test-Pi' : 'Pi'} Güçlendirmeleri ve Paketler`,
                   })}
                 </h4>
               </div>
@@ -534,7 +544,7 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                 onClick={() =>
                   void handlePiPayment(
                     'streak_shield',
-                    0.5,
+                    0.0569,
                     isSandboxMode
                       ? 'SkillQuest 7-Day Streak Shield (Test-Pi)'
                       : 'SkillQuest 7-Day Streak Shield (Pi)'
@@ -544,8 +554,8 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
               >
                 <div className="flex items-center justify-between gap-1">
                   <ShieldCheck className="w-4 h-4 text-[#FBBF24]" aria-hidden="true" />
-                  <span className="font-mono-num text-xs font-bold text-[#FBBF24]">
-                    {payingBenefit === 'streak_shield' ? '…' : '0.5 π'}
+                  <span className="font-mono-num text-xs font-bold text-[#FBBF24]" dir="ltr">
+                    {payingBenefit === 'streak_shield' ? '…' : '0.0569 π'}
                   </span>
                 </div>
                 <p className="text-xs font-bold text-[#FDE68A] mt-2">{copy.checkIn.streakShield}</p>
@@ -557,7 +567,7 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
                 onClick={() =>
                   void handlePiPayment(
                     'supporter_badge',
-                    1,
+                    0.0921,
                     isSandboxMode
                       ? 'SkillQuest Pioneer Supporter Pass (Test-Pi)'
                       : 'SkillQuest Pioneer Supporter Pass (Pi)'
@@ -567,8 +577,8 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
               >
                 <div className="flex items-center justify-between gap-1">
                   <Sparkles className="w-4 h-4 text-[#B6F36A]" aria-hidden="true" />
-                  <span className="font-mono-num text-xs font-bold text-[#B6F36A]">
-                    {payingBenefit === 'supporter_badge' ? '…' : '1.0 π'}
+                  <span className="font-mono-num text-xs font-bold text-[#B6F36A]" dir="ltr">
+                    {payingBenefit === 'supporter_badge' ? '…' : '0.0921 π'}
                   </span>
                 </div>
                 <p className="text-xs font-bold text-[#DDD6FE] mt-2">{copy.checkIn.pioneerPass}</p>
@@ -581,16 +591,18 @@ export function DailyCheckInModal({ isOpen, onClose }: DailyCheckInModalProps) {
               >
                 <div className="flex items-center justify-between gap-1">
                   <Crown className="w-4 h-4 text-[#38BDF8]" aria-hidden="true" />
-                  <span className="font-mono-num text-xs font-bold text-[#7DD3FC]">5 π / mo</span>
+                  <span className="font-mono-num text-[11px] font-bold text-[#7DD3FC]" dir="ltr">
+                    0.0569–0.314 π
+                  </span>
                 </div>
                 <p className="text-xs font-bold text-[#BAE6FD] mt-2">
                   {t({
-                    en: 'Wallet & Monthly Pro',
-                    ar: 'المحفظة والاشتراك',
-                    fr: 'Portefeuille & Pro',
-                    es: 'Billetera y Pro',
-                    de: 'Wallet & Pro',
-                    tr: 'Cüzdan ve Pro',
+                    en: 'Wallet & Plans',
+                    ar: 'المحفظة والباقات',
+                    fr: 'Portefeuille & Plans',
+                    es: 'Billetera y Planes',
+                    de: 'Wallet & Pläne',
+                    tr: 'Cüzdan ve Paketler',
                   })}
                 </p>
               </button>

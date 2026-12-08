@@ -1,4 +1,8 @@
-import { getLanguageMeta, translateTriOrMulti } from '../lib/languages';
+import {
+  getLanguageMeta,
+  getPreferredAiVoice,
+  translateTriOrMulti,
+} from '../lib/languages';
 import type { LearningLanguage } from '../types/skillquest';
 import { aiTutorService } from './aiTutorService';
 
@@ -19,9 +23,16 @@ export interface VoiceEngineCallbacks {
   onError?: (message: string) => void;
 }
 
-const SINGLE_GEMINI_VOICE = 'Charon' as const;
 const wavBytesCache = new Map<string, ArrayBuffer>();
 const pendingFetches = new Map<string, Promise<ArrayBuffer>>();
+
+function buildTtsCacheKey(
+  language: LearningLanguage,
+  cleaned: string,
+  voiceName = getPreferredAiVoice()
+): string {
+  return `${voiceName}::${language}::${cleaned}`;
+}
 
 if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
   try {
@@ -164,7 +175,8 @@ export async function fetchTtsWavBuffer(
     throw new Error('Empty speakable text.');
   }
 
-  const cacheKey = `${language}::${cleaned}`;
+  const chosenVoice = getPreferredAiVoice();
+  const cacheKey = buildTtsCacheKey(language, cleaned, chosenVoice);
   const cached = wavBytesCache.get(cacheKey);
   if (cached) return cached;
 
@@ -205,7 +217,7 @@ export async function fetchTtsWavBuffer(
       try {
         const res = await aiTutorService.requestSpeechAudio(
           cleaned,
-          SINGLE_GEMINI_VOICE,
+          chosenVoice,
           language,
           'lite'
         );
@@ -221,7 +233,7 @@ export async function fetchTtsWavBuffer(
         const status = (err as { status?: number })?.status;
         const code = (err as { code?: string })?.code;
         if (code === 'TTS_QUOTA_EXCEEDED' || status === 429) {
-          cloudTtsCooldownUntil = Date.now() + 10 * 60 * 1000;
+          cloudTtsCooldownUntil = Date.now() + 25_000;
           throw err;
         }
         if (code === 'TTS_UNAVAILABLE') {
@@ -246,7 +258,7 @@ export async function fetchTtsWavBuffer(
 export function prefetchTtsSpeech(text: string, language: LearningLanguage): void {
   const cleaned = cleanTextForTts(text);
   if (!cleaned) return;
-  const cacheKey = `${language}::${cleaned}`;
+  const cacheKey = buildTtsCacheKey(language, cleaned);
   if (wavBytesCache.has(cacheKey) || pendingFetches.has(cacheKey)) return;
   void fetchTtsWavBuffer(cleaned, language, 'background').catch(() => undefined);
 }
@@ -271,7 +283,7 @@ export function prewarmSessionAudioQueue(
 
   const runQueue = async () => {
     const activeCleaned = texts[safeStart] ? cleanTextForTts(texts[safeStart]) : '';
-    const activeKey = activeCleaned ? `${language}::${activeCleaned}` : '';
+    const activeKey = activeCleaned ? buildTtsCacheKey(language, activeCleaned) : '';
     const waitStartedAt = Date.now();
     while (!cancelled && activeKey && !wavBytesCache.has(activeKey)) {
       if (Date.now() - waitStartedAt > 5500 && activeHighTtsCount === 0) {
@@ -291,7 +303,7 @@ export function prewarmSessionAudioQueue(
       const cleaned = raw ? cleanTextForTts(raw) : '';
       if (!cleaned) continue;
 
-      const cacheKey = `${language}::${cleaned}`;
+      const cacheKey = buildTtsCacheKey(language, cleaned);
       if (wavBytesCache.has(cacheKey)) continue;
 
       try {
@@ -659,15 +671,27 @@ export class VoiceAudioEngine {
 
     const el = new Audio(url);
     el.preload = 'auto';
+    (el as HTMLAudioElement & { playsInline?: boolean }).playsInline = true;
+    el.setAttribute('playsinline', '');
     el.playbackRate = this.speed;
     el.volume = this.volume;
     this.fallbackAudio = el;
 
     return new Promise<boolean>((resolve) => {
       let settled = false;
+      let startWatchdog: number | null = window.setTimeout(() => {
+        if (!settled) {
+          this.teardownFallbackAudio();
+          finish(false);
+        }
+      }, 2800);
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
+        if (startWatchdog !== null) {
+          window.clearTimeout(startWatchdog);
+          startWatchdog = null;
+        }
         resolve(ok);
       };
 
@@ -678,6 +702,10 @@ export class VoiceAudioEngine {
       };
 
       el.onplay = () => {
+        if (startWatchdog !== null) {
+          window.clearTimeout(startWatchdog);
+          startWatchdog = null;
+        }
         if (this.runId !== expectedRunId) return;
         this.setStatus('playing');
         const tick = () => {
@@ -714,6 +742,7 @@ export class VoiceAudioEngine {
             this.setStatus('blocked');
             finish(true);
           } else {
+            this.teardownFallbackAudio();
             finish(false);
           }
         });
@@ -897,35 +926,66 @@ export class VoiceAudioEngine {
       const chunkSpanRatio = 1 / Math.max(1, rawSentences.length);
       const startedAt = Date.now();
       const estChunkMs = Math.max(800, (chunk.split(/\s+/).length / (2.5 * this.speed)) * 1000);
+      let chunkDone = false;
 
-      utt.onstart = () => {
-        if (this.runId !== expectedRunId) return;
-        this.setStatus('playing');
-        this.clearBrowserTimers();
-        this.browserTimerId = window.setInterval(() => {
-          if (this.runId !== expectedRunId || this.status !== 'playing') return;
-          const elapsed = Date.now() - startedAt;
-          const localRatio = Math.min(0.95, elapsed / estChunkMs);
-          const ratio = Math.min(0.999, chunkBaseRatio + localRatio * chunkSpanRatio);
-          this.offsetSec = ratio * approxTotal;
-          this.callbacks.onProgress?.(this.offsetSec, approxTotal, ratio);
-        }, 120);
-      };
-
-      utt.onend = () => {
-        if (this.runId !== expectedRunId || this.status === 'paused') return;
+      const finishChunk = () => {
+        if (chunkDone || this.runId !== expectedRunId || this.status === 'paused') return;
+        chunkDone = true;
         this.clearBrowserTimers();
         speakIdx(idx + 1);
       };
 
+      const startTimer = window.setInterval(() => {
+        if (this.runId !== expectedRunId || this.status !== 'playing') return;
+        const elapsed = Date.now() - startedAt;
+        const localRatio = Math.min(0.95, elapsed / estChunkMs);
+        const ratio = Math.min(0.999, chunkBaseRatio + localRatio * chunkSpanRatio);
+        this.offsetSec = ratio * approxTotal;
+        this.callbacks.onProgress?.(this.offsetSec, approxTotal, ratio);
+        // Keep Chromium/Android SpeechSynthesis alive on long utterances
+        if (elapsed > 3000 && Math.floor(elapsed / 120) % 25 === 0) {
+          try {
+            window.speechSynthesis.resume();
+          } catch {
+            // Ignore resume quirk
+          }
+        }
+      }, 120);
+      this.browserTimerId = startTimer;
+
+      // Safety fallback in case mobile WebView omits SpeechSynthesis onend
+      const endWatchdogMs = Math.max(3500, estChunkMs + 2800);
+      const watchdogId = window.setTimeout(() => {
+        if (!chunkDone && this.runId === expectedRunId && this.status === 'playing') {
+          finishChunk();
+        }
+      }, endWatchdogMs);
+
+      utt.onstart = () => {
+        if (this.runId !== expectedRunId) return;
+        this.setStatus('playing');
+      };
+
+      utt.onend = () => {
+        window.clearTimeout(watchdogId);
+        finishChunk();
+      };
+
       utt.onerror = (ev) => {
+        window.clearTimeout(watchdogId);
         if (this.runId !== expectedRunId) return;
         if (ev.error === 'canceled' || ev.error === 'interrupted') return;
         this.teardownBrowserSpeech();
         this.setStatus(ev.error === 'not-allowed' ? 'blocked' : 'error');
       };
 
-      window.speechSynthesis.speak(utt);
+      try {
+        window.speechSynthesis.speak(utt);
+      } catch {
+        window.clearTimeout(watchdogId);
+        this.teardownBrowserSpeech();
+        this.setStatus('error');
+      }
     };
 
     this.setStatus('playing');
@@ -1001,10 +1061,8 @@ export class VoiceAudioEngine {
             return;
           }
 
-          // Browser hasn't had a user gesture yet — prompt cleanly to tap & unlock
+          // AudioContext is suspended — try HTML5 Audio before prompting user
           this.offsetSec = startSec;
-          this.setStatus('blocked');
-          return;
         } catch {
           // Fall through to HTMLAudioElement if decodeAudioData fails
         }

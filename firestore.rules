@@ -78,6 +78,8 @@ service cloud.firestore {
           'skillTokens',
           'miningStreakDays',
           'lastMiningClaimDate',
+          'miningSessionStartedAt',
+          'miningSessionEndsAt',
           'miningPowerLevel',
           'tokenHistory',
           'testPiBalance',
@@ -124,6 +126,8 @@ service cloud.firestore {
         && (!('skillTokens' in data) || (data.skillTokens is number && data.skillTokens >= 0 && data.skillTokens <= 10000000))
         && (!('miningStreakDays' in data) || (data.miningStreakDays is number && data.miningStreakDays >= 0 && data.miningStreakDays <= 10000))
         && (!('lastMiningClaimDate' in data) || isValidString(data.lastMiningClaimDate, 0, 20))
+        && (!('miningSessionStartedAt' in data) || data.miningSessionStartedAt == null || isValidString(data.miningSessionStartedAt, 0, 48))
+        && (!('miningSessionEndsAt' in data) || data.miningSessionEndsAt == null || isValidString(data.miningSessionEndsAt, 0, 48))
         && (!('miningPowerLevel' in data) || (data.miningPowerLevel is number && data.miningPowerLevel >= 1 && data.miningPowerLevel <= 1000))
         && (!('tokenHistory' in data) || (data.tokenHistory is list && data.tokenHistory.size() <= 50 && (data.tokenHistory.size() == 0 || data.tokenHistory[0] is map)))
         && (!('testPiBalance' in data) || (data.testPiBalance is number && data.testPiBalance >= 0 && data.testPiBalance <= 1000000))
@@ -230,6 +234,8 @@ service cloud.firestore {
             'skillTokens',
             'miningStreakDays',
             'lastMiningClaimDate',
+            'miningSessionStartedAt',
+            'miningSessionEndsAt',
             'miningPowerLevel',
             'tokenHistory',
             'testPiBalance',
