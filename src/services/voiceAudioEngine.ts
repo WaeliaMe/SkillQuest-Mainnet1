@@ -31,7 +31,7 @@ function buildTtsCacheKey(
   cleaned: string,
   voiceName = getPreferredAiVoice()
 ): string {
-  return `${voiceName}::${language}::${cleaned}`;
+  return `v2::${voiceName}::${language}::${cleaned}`;
 }
 
 if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -90,6 +90,8 @@ export function unlockAudioEngine(): void {
 export function cleanTextForTts(raw: string): string {
   return raw
     .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/([^\s])`([^`]+)`/g, '$1, $2')
+    .replace(/`([^`]+)`([^\s])/g, '$1, $2')
     .replace(/`([^`]+)`/g, '$1')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/\*([^*]+)\*/g, '$1')
@@ -219,7 +221,7 @@ export async function fetchTtsWavBuffer(
           cleaned,
           chosenVoice,
           language,
-          'lite'
+          priority === 'background' ? 'lite' : 'studio'
         );
         const buf = base64ToArrayBuffer(res.audioBase64);
         if (wavBytesCache.size >= MAX_WAV_CACHE_ENTRIES) {
@@ -330,6 +332,41 @@ export function prewarmSessionAudioQueue(
   };
 }
 
+const activeVoiceEngines = new Set<VoiceAudioEngine>();
+let voiceLifecycleListenersBound = false;
+
+export function stopAllVoiceAudio(resetProgress = true): void {
+  for (const engine of activeVoiceEngines) {
+    engine.stop(resetProgress);
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore speechSynthesis cancel errors
+    }
+  }
+}
+
+function bindVoiceLifecycleListeners(): void {
+  if (voiceLifecycleListenersBound || typeof window === 'undefined') return;
+  voiceLifecycleListenersBound = true;
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopAllVoiceAudio(false);
+      }
+    });
+  }
+  window.addEventListener('pagehide', () => {
+    stopAllVoiceAudio(false);
+  });
+  window.addEventListener('beforeunload', () => {
+    stopAllVoiceAudio(false);
+  });
+}
+
 export class VoiceAudioEngine {
   private callbacks: VoiceEngineCallbacks = {};
   private status: EnginePlaybackStatus = 'idle';
@@ -355,6 +392,11 @@ export class VoiceAudioEngine {
   private browserDelayId: number | null = null;
   private currentText = '';
   private currentLanguage: LearningLanguage = 'en';
+
+  constructor() {
+    activeVoiceEngines.add(this);
+    bindVoiceLifecycleListeners();
+  }
 
   setCallbacks(callbacks: VoiceEngineCallbacks): void {
     this.callbacks = callbacks;
@@ -461,6 +503,7 @@ export class VoiceAudioEngine {
   }
 
   destroy(): void {
+    activeVoiceEngines.delete(this);
     this.stop(false);
     this.audioBuffer = null;
     this.callbacks = {};
@@ -784,7 +827,9 @@ export class VoiceAudioEngine {
     const voices = window.speechSynthesis.getVoices();
     if (!voices.length) return null;
 
-    const cachedUri = VoiceAudioEngine.lockedVoiceURIByLang.get(language);
+    const chosenPreset = getPreferredAiVoice();
+    const lockKey = `${language}::${chosenPreset}`;
+    const cachedUri = VoiceAudioEngine.lockedVoiceURIByLang.get(lockKey);
     if (cachedUri) {
       const exact = voices.find((v) => v.voiceURI === cachedUri);
       if (exact) return exact;
@@ -793,64 +838,82 @@ export class VoiceAudioEngine {
     const prefix = language.toLowerCase();
     const matching = voices.filter((v) => v.lang.toLowerCase().startsWith(prefix));
     const pool = matching.length > 0 ? matching : voices;
+    const preferFemale = chosenPreset === 'Kore';
 
-    // Deterministically pick the clearest natural/male educator voice and lock it per language
-    const naturalMaleKeywords = [
+    // Prefer genuine modern neural/online human voices and match feminine/masculine preset tone
+    const neuralQualityKeywords = [
+      'online (natural)',
+      'natural',
+      'neural',
+      'wavenet',
+      'studio',
+      'enhanced',
+      'chirp',
+    ];
+    const clearFemaleKeywords = [
+      'salma',
+      'zariyah',
+      'layla',
+      'laila',
+      'rana',
+      'amira',
+      'denise',
+      'eloise',
+      'elvira',
+      'katja',
+      'emel',
+      'jenny',
+      'aria',
+      'samantha',
+    ];
+    const clearMaleKeywords = [
       'hamed',
       'shakir',
-      'maged',
-      'majed',
-      'tarik',
       'bassel',
       'omar',
-      'karim',
-      'rami',
-      'male',
+      'tariq',
+      'tarik',
+      'maged',
+      'majed',
+      'henri',
+      'alvaro',
+      'conrad',
+      'ahmet',
       'andrew',
       'brian',
       'daniel',
-      'alex',
       'guy',
       'ryan',
-      'henri',
-      'thomas',
-      'alvaro',
-      'diego',
-      'conrad',
-      'florian',
-      'ahmet',
     ];
     const roboticDeprioritizedKeywords = [
-      'laila',
-      'hoda',
-      'mariam',
-      'salma',
-      'zeina',
       'naayf',
-      'zira',
       'espeak',
       'festival',
       'eloquence',
       'pico',
+      'compact',
+      'sapi4',
     ];
 
     const ranked = [...pool].sort((a, b) => {
       const score = (v: SpeechSynthesisVoice) => {
         const n = v.name.toLowerCase();
         let s = 0;
-        if (v.lang.toLowerCase().startsWith(prefix)) s += 100;
-        if (n.includes('natural') || n.includes('neural') || n.includes('online') || n.includes('enhanced') || n.includes('wavenet') || n.includes('studio')) {
-          s += 60;
-        }
-        if (naturalMaleKeywords.some((kw) => n.includes(kw))) {
-          s += 45;
+        if (v.lang.toLowerCase().startsWith(prefix)) s += 120;
+        if (neuralQualityKeywords.some((kw) => n.includes(kw))) {
+          s += 130;
         }
         if (n.includes('google')) {
-          s += 35;
+          s += 95;
         }
-        if (!v.localService) s += 12;
+        if (!v.localService) s += 30;
+        if (preferFemale) {
+          if (clearFemaleKeywords.some((kw) => n.includes(kw))) s += 40;
+        } else {
+          if (clearMaleKeywords.some((kw) => n.includes(kw))) s += 40;
+        }
         if (roboticDeprioritizedKeywords.some((kw) => n.includes(kw))) {
-          s -= 40;
+          s -= 90;
         }
         return s;
       };
@@ -859,7 +922,7 @@ export class VoiceAudioEngine {
 
     const chosen = ranked[0] ?? null;
     if (chosen) {
-      VoiceAudioEngine.lockedVoiceURIByLang.set(language, chosen.voiceURI);
+      VoiceAudioEngine.lockedVoiceURIByLang.set(lockKey, chosen.voiceURI);
     }
     return chosen;
   }
@@ -918,7 +981,7 @@ export class VoiceAudioEngine {
       utt.lang = locale;
       if (pickedVoice) utt.voice = pickedVoice;
       utt.rate = Math.min(1.25, Math.max(0.85, this.speed));
-      utt.pitch = 0.96;
+      utt.pitch = 1.0;
       utt.volume = this.volume;
 
       const globalChunkIdx = startIdx + idx;
@@ -1010,6 +1073,10 @@ export class VoiceAudioEngine {
   ): Promise<void> {
     const cleaned = cleanTextForTts(text);
     if (!cleaned) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.stop(false);
+      return;
+    }
 
     this.runId += 1;
     const myRunId = this.runId;
@@ -1032,6 +1099,10 @@ export class VoiceAudioEngine {
     try {
       const wavBuffer = await fetchTtsWavBuffer(cleaned, language);
       if (this.runId !== myRunId) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.stop(false);
+        return;
+      }
 
       if (options?.prefetchNextText && Date.now() >= cloudTtsCooldownUntil) {
         prefetchTtsSpeech(options.prefetchNextText, language);
@@ -1048,10 +1119,18 @@ export class VoiceAudioEngine {
         }
 
         if (this.runId !== myRunId) return;
+        if (typeof document !== 'undefined' && document.hidden) {
+          this.stop(false);
+          return;
+        }
 
         try {
           const decoded = await ctx.decodeAudioData(wavBuffer.slice(0));
           if (this.runId !== myRunId) return;
+          if (typeof document !== 'undefined' && document.hidden) {
+            this.stop(false);
+            return;
+          }
           this.audioBuffer = decoded;
           const startSec = (options?.startRatio ?? 0) * decoded.duration;
           this.callbacks.onProgress?.(startSec, decoded.duration, options?.startRatio ?? 0);
@@ -1078,10 +1157,19 @@ export class VoiceAudioEngine {
       if (this.runId !== myRunId) return;
     }
 
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.stop(false);
+      return;
+    }
+
     // Seamless fallback to one deterministically locked local speech voice per language
     // so audio ALWAYS plays reliably and never switches speaker across sessions
     await this.ensureBrowserVoicesLoaded(350);
     if (this.runId !== myRunId) return;
+    if (typeof document !== 'undefined' && document.hidden) {
+      this.stop(false);
+      return;
+    }
 
     const startedBrowser = this.playWithBrowserSpeechFallback(
       myRunId,

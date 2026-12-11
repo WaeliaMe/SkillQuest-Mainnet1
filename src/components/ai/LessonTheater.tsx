@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertCircle,
   ArrowLeft,
@@ -49,6 +50,7 @@ import {
   VoicePlaybackStatus,
 } from '../../services/voiceTeacherService';
 import type {
+  CurriculumLesson,
   LearningBoardData,
   LearningLanguage,
   Lesson,
@@ -60,6 +62,7 @@ import type {
   VideoLessonScene,
 } from '../../types/skillquest';
 import { SUPPORTED_LANGUAGES, translateTriOrMulti } from '../../lib/languages';
+import { PythonCodeEditor } from '../curriculum/PythonCodeEditor';
 import { XpProgressTrack } from '../gamification/XpProgressTrack';
 import { KitCircularProgress } from '../ui/AssetKitPrimitives';
 import { LanguageSelector } from '../ui/LanguageSelector';
@@ -68,6 +71,7 @@ import { AiTeacherCharacter, TeacherCharacterState } from './AiTeacherCharacter'
 import { SyncedSubtitleBar } from './SyncedSubtitleBar';
 import { UiKitIcon, UiKitStarRating } from './UiKitIcon';
 import { VideoSceneStage } from './VideoSceneStage';
+import { stopAllVoiceAudio } from '../../services/voiceAudioEngine';
 import { VoiceTeacherPlayer } from './VoiceTeacherPlayer';
 
 interface LessonTheaterProps {
@@ -79,6 +83,21 @@ interface LessonTheaterProps {
   firstLinkedQuestId?: string;
   onExitToSyllabus: () => void;
   onSelectLesson: (lessonId: string) => void;
+  curriculumCourseLessons?: Record<string, CurriculumLesson>;
+  initialPracticeCodeByLesson?: Record<string, string>;
+  onStructuredLessonPracticeSave?: (
+    lessonId: string,
+    score: number,
+    feedback: string,
+    code: string
+  ) => Promise<void> | void;
+  onStructuredLessonCompleted?: (
+    lessonId: string,
+    score?: number,
+    feedback?: string,
+    code?: string
+  ) => Promise<void> | void;
+  isCustomNextLessonUnlocked?: (lessonId: string) => boolean;
 }
 
 type TheaterPhase = 'explain' | 'practice';
@@ -234,6 +253,11 @@ export function LessonTheater({
   firstLinkedQuestId,
   onExitToSyllabus,
   onSelectLesson,
+  curriculumCourseLessons,
+  initialPracticeCodeByLesson,
+  onStructuredLessonPracticeSave,
+  onStructuredLessonCompleted,
+  isCustomNextLessonUnlocked,
 }: LessonTheaterProps) {
   const {
     profile,
@@ -336,11 +360,16 @@ export function LessonTheater({
   const speechRecSupported = isSpeechRecognitionSupported();
 
   // Practice, Quiz & Evaluation Gate state
+  const activeCurriculumLesson = curriculumCourseLessons?.[lesson.id] ?? null;
   const [checkedSteps, setCheckedSteps] = useState<number[]>([]);
   const [showExerciseHint, setShowExerciseHint] = useState(false);
   const [practiceNotes, setPracticeNotes] = useState('');
+  const [pythonCode, setPythonCode] = useState('');
   const [selectedQuizOption, setSelectedQuizOption] = useState<number | null>(null);
   const [quizChecked, setQuizChecked] = useState(false);
+  const [multiQuizAnswers, setMultiQuizAnswers] = useState<Record<number, number>>({});
+  const [multiQuizChecked, setMultiQuizChecked] = useState(false);
+  const [tutorAvailable, setTutorAvailable] = useState(false);
   const [evalLoading, setEvalLoading] = useState(false);
   const [evalError, setEvalError] = useState<string | null>(null);
   const [evalResult, setEvalResult] = useState<LessonEvaluationResult | null>(null);
@@ -440,8 +469,8 @@ export function LessonTheater({
   }, [activeSceneIndex, lesson.id, saveLessonSessionProgress, subSkill.id]);
 
   const visualSteps = useMemo(
-    () => getBoardVisualSteps(activeVisualBoard),
-    [activeVisualBoard]
+    () => getBoardVisualSteps(activeVisualBoard, preferredLanguage),
+    [activeVisualBoard, preferredLanguage]
   );
 
   const sceneSentencePlan = useMemo(
@@ -679,10 +708,27 @@ export function LessonTheater({
     return () => {
       clearAutoAdvanceTimer();
       stopMicIfActive();
+      stopAllVoiceAudio(false);
     };
   }, [clearAutoAdvanceTimer, stopMicIfActive]);
 
   useEffect(() => {
+    return () => {
+      stopAllVoiceAudio(false);
+    };
+  }, [lesson.id]);
+
+  const handleExitToSyllabus = useCallback(() => {
+    clearAutoAdvanceTimer();
+    stopMicIfActive();
+    stopAllVoiceAudio(true);
+    onExitToSyllabus();
+  }, [clearAutoAdvanceTimer, onExitToSyllabus, stopMicIfActive]);
+
+  useEffect(() => {
+    if (phase !== 'explain') {
+      stopAllVoiceAudio(false);
+    }
     if (!autoVoice || phase !== 'explain') {
       clearAutoAdvanceTimer();
     }
@@ -759,6 +805,7 @@ export function LessonTheater({
           lesson,
           moduleTitle,
           learnerNotes: practiceNotes,
+          language: lang,
         });
 
         const response = await aiTutorService.requestStudioGuidance({
@@ -883,9 +930,16 @@ export function LessonTheater({
     setActiveInspectLabel(null);
     setCheckedSteps([]);
     setShowExerciseHint(false);
-    setPracticeNotes('');
+    const initialCode =
+      initialPracticeCodeByLesson?.[lesson.id] ??
+      curriculumCourseLessons?.[lesson.id]?.exercise.starterCode ??
+      '';
+    setPythonCode(initialCode);
+    setPracticeNotes(initialCode);
     setSelectedQuizOption(null);
     setQuizChecked(false);
+    setMultiQuizAnswers({});
+    setMultiQuizChecked(false);
     setEvalResult(null);
     setEvalError(null);
 
@@ -894,6 +948,7 @@ export function LessonTheater({
       .checkStatus()
       .then((info) => {
         if (cancelled) return;
+        setTutorAvailable(Boolean(info.available));
         if (info.available) {
           const firstName = profile.displayName.split(' ')[0] || 'Learner';
           const introPrompt = translateTriOrMulti(preferredLanguage, {
@@ -1153,6 +1208,7 @@ export function LessonTheater({
         lesson,
         moduleTitle,
         learnerNotes: practiceNotes,
+        language: preferredLanguage,
       });
 
       const continuationPrompt = t({
@@ -1347,6 +1403,7 @@ export function LessonTheater({
         lesson,
         moduleTitle,
         learnerNotes: trimmed,
+        language: preferredLanguage,
       });
 
       const result = await aiTutorService.evaluateSubmission({
@@ -1441,12 +1498,29 @@ export function LessonTheater({
     const nextCompletedCount = (profile.completedLessonIds?.length ?? 0) + (isLessonCompleted ? 0 : 1);
     setCycleStage('reflect');
     completeLesson(subSkill.id, lesson.id, lesson.xpReward, evalResult?.score);
+    if (onStructuredLessonCompleted) {
+      await onStructuredLessonCompleted(
+        lesson.id,
+        evalResult?.score,
+        evalResult?.summary,
+        pythonCode
+      );
+    }
 
     if (!isLessonCompleted && !isSubscribed && adsSupported && nextCompletedCount % 2 === 0) {
       await showInterstitialAd().catch(() => {});
     }
 
     if (nextLesson) {
+      if (isCustomNextLessonUnlocked) {
+        if (!isCustomNextLessonUnlocked(nextLesson.id)) {
+          onSelectLesson(nextLesson.id);
+          return;
+        }
+        onSelectLesson(nextLesson.id);
+        return;
+      }
+
       if (!isLessonAccessible(subSkill.id, subSkill.categoryId, nextLesson.order)) {
         showToast(
           t({
@@ -1472,9 +1546,10 @@ export function LessonTheater({
       }
       onSelectLesson(nextLesson.id);
     } else if (firstLinkedQuestId) {
+      stopAllVoiceAudio(true);
       navigate('quest-detail', { questId: firstLinkedQuestId });
     } else {
-      onExitToSyllabus();
+      handleExitToSyllabus();
     }
   };
 
@@ -1482,7 +1557,7 @@ export function LessonTheater({
   const isFinalScene = activeSceneIndex >= activeScenes.length - 1;
 
   const renderFullscreenPillActions = () => (
-    <div className="inline-flex items-center gap-1.5">
+    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
       <button
         type="button"
         onClick={() => setAskDrawerOpen((prev) => !prev)}
@@ -1494,13 +1569,23 @@ export function LessonTheater({
           de: 'KI-Lehrer fragen',
           tr: 'Öğretmene Sor',
         })}
-        className={`h-8 px-2.5 rounded-full border text-[11px] font-semibold inline-flex items-center gap-1 ${
+        className={`h-8 sm:h-9 px-2.5 sm:px-3 rounded-xl border text-[11px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
           askDrawerOpen || isMicListening
             ? 'border-[#38BDF8] bg-[#38BDF8]/25 text-[#E0F2FE]'
-            : 'border-white/15 bg-white/5 text-[#DDD6FE] hover:border-[#B6F36A]/60'
+            : 'border-white/15 bg-[#121936] text-[#DDD6FE] hover:border-[#B6F36A]/60'
         }`}
       >
         <MessageSquare className="w-3.5 h-3.5" aria-hidden="true" />
+        <span className="hidden sm:inline">
+          {t({
+            en: 'Ask',
+            ar: 'اسأل',
+            fr: 'Question',
+            es: 'Preguntar',
+            de: 'Fragen',
+            tr: 'Sor',
+          })}
+        </span>
       </button>
 
       <button
@@ -1515,7 +1600,7 @@ export function LessonTheater({
           de: 'Vorherige Szene',
           tr: 'Önceki sahne',
         })}
-        className="h-8 w-8 rounded-full border border-white/15 bg-white/5 text-[#E5E7EB] disabled:opacity-35 inline-flex items-center justify-center"
+        className="h-8 sm:h-9 w-8 sm:w-9 rounded-xl border border-white/15 bg-[#121936] text-[#E5E7EB] disabled:opacity-35 inline-flex items-center justify-center hover:border-[#8B5CF6]/60 transition-colors"
       >
         <ChevronLeft className={`w-4 h-4 ${isAr ? 'rotate-180' : ''}`} />
       </button>
@@ -1542,8 +1627,27 @@ export function LessonTheater({
                 tr: 'İleri',
               })
         }
-        className="h-8 px-3 rounded-full bg-[#B6F36A] text-[#0B0F1E] text-[11px] font-extrabold inline-flex items-center gap-1"
+        className="h-8 sm:h-9 px-3 sm:px-3.5 rounded-xl bg-[#B6F36A] hover:bg-[#a6e755] text-[#0B0F1E] text-[11px] sm:text-xs font-extrabold inline-flex items-center gap-1.5 shadow-[0_0_16px_-4px_rgba(182,243,106,0.75)] transition-colors"
       >
+        <span className="hidden sm:inline">
+          {isFinalScene
+            ? t({
+                en: 'Practice',
+                ar: 'ابدأ التمرين',
+                fr: 'Pratique',
+                es: 'Practicar',
+                de: 'Üben',
+                tr: 'Alıştırma',
+              })
+            : t({
+                en: 'Next',
+                ar: 'التالي',
+                fr: 'Suivant',
+                es: 'Siguiente',
+                de: 'Weiter',
+                tr: 'İleri',
+              })}
+        </span>
         <ArrowRight className={`w-3.5 h-3.5 ${isAr ? 'rotate-180' : ''}`} />
       </button>
     </div>
@@ -1864,7 +1968,7 @@ export function LessonTheater({
         <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
           <button
             type="button"
-            onClick={onExitToSyllabus}
+            onClick={handleExitToSyllabus}
             aria-label={t({
               en: 'Back to syllabus',
               ar: 'العودة للمنهج',
@@ -2069,238 +2173,252 @@ export function LessonTheater({
         }
       >
         {phase === 'explain' ? (
-          <section
-            ref={visualStageRef}
-            aria-label={t({
-              en: 'Full-Screen AI Presentation Stage',
-              ar: 'منصة العرض التعليمي الكاملة',
-              fr: 'Scène de présentation IA plein écran',
-              es: 'Escenario de presentación IA',
-              de: 'Vollbild-KI-Präsentationsbühne',
-              tr: 'Tam Ekran YZ Sunum Sahnesi',
-            })}
-            className={
-              isFullscreenActive
-                ? 'fixed inset-0 z-50 bg-[#060916] p-1.5 sm:p-2.5 flex flex-col gap-1.5 overflow-hidden'
-                : 'flex-1 min-h-0 w-full p-2 sm:p-3 flex flex-col gap-2 lg:overflow-hidden'
-            }
-          >
-            {isFullscreenActive && (
-              <div className="shrink-0 h-10 px-3 rounded-xl border border-white/10 bg-[#080C1B]/95 flex items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-bold text-[#F3F4F6] truncate">{lesson.title}</span>
-                  <span className="text-[#94A3B8]" aria-hidden="true">·</span>
-                  <span className="font-mono-num text-[11px] font-bold text-[#7DD3FC] whitespace-nowrap shrink-0 tabular-nums">
-                    {t({
-                      en: `Session ${activeSceneIndex + 1} / ${activeScenes.length}`,
-                      ar: `الجلسة ${activeSceneIndex + 1} من ${activeScenes.length}`,
-                      fr: `Session ${activeSceneIndex + 1} / ${activeScenes.length}`,
-                      es: `Sesión ${activeSceneIndex + 1} / ${activeScenes.length}`,
-                      de: `Einheit ${activeSceneIndex + 1} / ${activeScenes.length}`,
-                      tr: `Oturum ${activeSceneIndex + 1} / ${activeScenes.length}`,
-                    })}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleToggleFullscreen()}
-                  aria-label={t({
-                    en: 'Exit fullscreen',
-                    ar: 'إنهاء ملء الشاشة',
-                    fr: 'Quitter plein écran',
-                    es: 'Salir de pantalla completa',
-                    de: 'Vollbild beenden',
-                    tr: 'Tam ekrandan çık',
-                  })}
-                  className="min-h-[30px] px-2.5 rounded-lg border border-white/15 bg-white/5 hover:border-[#B6F36A]/60 text-[#E5E7EB] hover:text-[#B6F36A] text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                >
-                  <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden sm:inline">
-                    {t({
-                      en: 'Exit',
-                      ar: 'خروج',
-                      fr: 'Quitter',
-                      es: 'Salir',
-                      de: 'Beenden',
-                      tr: 'Çık',
-                    })}
-                  </span>
-                </button>
-              </div>
-            )}
-            {errorBanner && !isFullscreenActive && (
-              <div
-                role="alert"
-                className="shrink-0 rounded-xl border border-amber-400/45 bg-amber-500/10 px-3 py-2 flex items-start justify-between gap-3 text-xs text-amber-100"
+          (() => {
+            const explainStageNode = (
+              <section
+                ref={visualStageRef}
+                dir={dir}
+                aria-label={t({
+                  en: 'Full-Screen AI Presentation Stage',
+                  ar: 'منصة العرض التعليمي الكاملة',
+                  fr: 'Scène de présentation IA plein écran',
+                  es: 'Escenario de presentación IA',
+                  de: 'Vollbild-KI-Präsentationsbühne',
+                  tr: 'Tam Ekran YZ Sunum Sahnesi',
+                })}
+                className={
+                  isFullscreenActive
+                    ? 'fixed inset-0 z-[140] bg-[#060916] pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] px-2 sm:px-4 flex flex-col gap-2 overflow-hidden'
+                    : 'flex-1 min-h-0 w-full p-2 sm:p-3 flex flex-col gap-2 lg:overflow-hidden'
+                }
               >
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                  <span>{errorBanner}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void sendToTeacher(
-                      t({
-                        en: `Introduce Lesson "${lesson.title}" clearly.`,
-                        ar: `اشرح لي الدرس "${lesson.title}" بوضوح.`,
-                        fr: `Présente clairement la leçon « ${lesson.title} ».`,
-                        es: `Presenta la lección "${lesson.title}" con claridad.`,
-                        de: `Stelle die Lektion „${lesson.title}“ klar vor.`,
-                        tr: `"${lesson.title}" dersini net bir şekilde tanıt.`,
-                      }),
-                      'introduce-lesson',
-                      { isAutoIntro: assistantMessages.length === 0 }
-                    )
-                  }
-                  className="text-[11px] font-semibold text-[#B6F36A] hover:underline shrink-0"
-                >
-                  {t({
-                    en: 'Retry',
-                    ar: 'إعادة المحاولة',
-                    fr: 'Réessayer',
-                    es: 'Reintentar',
-                    de: 'Erneut',
-                    tr: 'Tekrar Dene',
-                  })}
-                </button>
-              </div>
-            )}
-
-            {isLoading && assistantMessages.length === 0 && !isFullscreenActive && (
-              <div
-                aria-live="polite"
-                className="shrink-0 rounded-xl border border-[#8B5CF6]/45 bg-[#12183A]/90 px-3 py-1.5 flex items-center gap-2 text-xs text-[#DDD6FE]"
-              >
-                <Compass className="w-3.5 h-3.5 animate-spin text-[#B6F36A] shrink-0" aria-hidden="true" />
-                <span>
-                  {t({
-                    en: 'Preparing live AI presentation & voice narration...',
-                    ar: 'جاري تحضير شرائح العرض التفاعلية وصوت المدرس الذكي...',
-                    fr: 'Préparation des diapositives IA et de la narration vocale...',
-                    es: 'Preparando la presentación interactiva y narración por voz...',
-                    de: 'Interaktive KI-Präsentation & Sprachausgabe werden vorbereitet...',
-                    tr: 'Canlı YZ sunumu ve sesli anlatım hazırlanıyor...',
-                  })}
-                </span>
-              </div>
-            )}
-
-            {/* 1. Full-Viewport Presentation Slide Canvas */}
-            <VideoSceneStage
-              scenes={activeScenes}
-              activeSceneIndex={activeSceneIndex}
-              lessonTitle={lesson.title}
-              onSelectScene={handleSelectScene}
-              board={activeVisualBoard}
-              isLiveAiBoard={isLiveVisual}
-              language={preferredLanguage}
-              categoryId={subSkill.categoryId}
-              playbackRatio={playbackRatio}
-              isPlaying={voiceStatus === 'playing'}
-              revealedCount={progressiveState.revealedCount}
-              activeElementIndex={progressiveState.activeIndex}
-              totalVisualSteps={visualSteps.length}
-              revealAll={effectiveRevealAll}
-              onToggleRevealAll={() => setRevealAllOverride((prev) => !prev)}
-              activeInspectLabel={activeInspectLabel}
-              onInspectElement={handleInspectVisualElement}
-              onPracticePrompt={(p) => void sendToTeacher(p, 'test-knowledge')}
-              onSlideReadyChange={setIsSlideReady}
-            />
-
-            {/* 2. Expandable Live Captions & Full Script Drawer (shown when CC is toggled outside fullscreen) */}
-            {fullScriptOpen && !isFullscreenActive && (
-              <div className="shrink-0 max-h-40 overflow-y-auto space-y-2 rounded-2xl border border-[#8B5CF6]/35 bg-[#080C1B]/98 p-2.5">
-                <SyncedSubtitleBar
-                  markdown={spokenSceneText}
-                  activeWordIndex={activeWordIndex}
-                  language={preferredLanguage}
-                  fullScriptOpen={fullScriptOpen}
-                  hideInlineCcButton={true}
-                  onToggleFullScript={() => setFullScriptOpen((prev) => !prev)}
-                  onWordClick={(wIdx) => {
-                    setHasFinishedPlayback(false);
-                    setJumpWordReq({ wordIndex: wIdx, nonce: Date.now() });
-                  }}
-                  hint={activeAssistantMsg?.hint}
-                />
-                {fullScriptMarkdown !== spokenSceneText && (
-                  <div className="rounded-xl border border-white/10 bg-[#0A0F24]/90 p-3 text-xs text-[#E5E7EB] leading-relaxed whitespace-pre-line">
-                    {fullScriptMarkdown}
+                {isFullscreenActive && (
+                  <div className="shrink-0 h-11 px-3.5 rounded-xl border border-white/12 bg-[#080C1B]/95 flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-bold text-[#F3F4F6] truncate">{lesson.title}</span>
+                      <span className="text-[#94A3B8]" aria-hidden="true">·</span>
+                      <span className="font-mono-num text-[11px] font-bold text-[#7DD3FC] whitespace-nowrap shrink-0 tabular-nums">
+                        {t({
+                          en: `Session ${activeSceneIndex + 1} / ${activeScenes.length}`,
+                          ar: `الجلسة ${activeSceneIndex + 1} من ${activeScenes.length}`,
+                          fr: `Session ${activeSceneIndex + 1} / ${activeScenes.length}`,
+                          es: `Sesión ${activeSceneIndex + 1} / ${activeScenes.length}`,
+                          de: `Einheit ${activeSceneIndex + 1} / ${activeScenes.length}`,
+                          tr: `Oturum ${activeSceneIndex + 1} / ${activeScenes.length}`,
+                        })}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleFullscreen()}
+                      aria-label={t({
+                        en: 'Exit fullscreen',
+                        ar: 'إنهاء ملء الشاشة',
+                        fr: 'Quitter plein écran',
+                        es: 'Salir de pantalla completa',
+                        de: 'Vollbild beenden',
+                        tr: 'Tam ekrandan çık',
+                      })}
+                      className="min-h-[32px] px-3 rounded-lg border border-white/15 bg-white/5 hover:border-[#B6F36A]/60 text-[#E5E7EB] hover:text-[#B6F36A] text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hidden sm:inline">
+                        {t({
+                          en: 'Exit',
+                          ar: 'خروج',
+                          fr: 'Quitter',
+                          es: 'Salir',
+                          de: 'Beenden',
+                          tr: 'Çık',
+                        })}
+                      </span>
+                    </button>
                   </div>
                 )}
-              </div>
-            )}
+                {errorBanner && !isFullscreenActive && (
+                  <div
+                    role="alert"
+                    className="shrink-0 rounded-xl border border-amber-400/45 bg-amber-500/10 px-3 py-2 flex items-start justify-between gap-3 text-xs text-amber-100"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                      <span>{errorBanner}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void sendToTeacher(
+                          t({
+                            en: `Introduce Lesson "${lesson.title}" clearly.`,
+                            ar: `اشرح لي الدرس "${lesson.title}" بوضوح.`,
+                            fr: `Présente clairement la leçon « ${lesson.title} ».`,
+                            es: `Presenta la lección "${lesson.title}" con claridad.`,
+                            de: `Stelle die Lektion „${lesson.title}“ klar vor.`,
+                            tr: `"${lesson.title}" dersini net bir şekilde tanıt.`,
+                          }),
+                          'introduce-lesson',
+                          { isAutoIntro: assistantMessages.length === 0 }
+                        )
+                      }
+                      className="text-[11px] font-semibold text-[#B6F36A] hover:underline shrink-0"
+                    >
+                      {t({
+                        en: 'Retry',
+                        ar: 'إعادة المحاولة',
+                        fr: 'Réessayer',
+                        es: 'Reintentar',
+                        de: 'Erneut',
+                        tr: 'Tekrar Dene',
+                      })}
+                    </button>
+                  </div>
+                )}
 
-            {/* 3. Dedicated Non-Overlapping Presenter Bar + Unified Audio Dock (Never covers the artwork canvas) */}
-            <div className="shrink-0 space-y-1.5">
-              {!isFullscreenActive && (
-                <AiTeacherCharacter
-                  scaleMode="hud"
-                  state={teacherState}
-                  language={preferredLanguage}
-                  calloutText={activeSentenceText || characterCalloutText}
-                  pointingTarget={pointingTarget}
-                  onClick={() => setAskDrawerOpen((prev) => !prev)}
-                />
-              )}
-              <div className="w-full">
-                <VoiceTeacherPlayer
-                  text={spokenSceneText}
-                  language={preferredLanguage}
-                  autoPlay={autoVoice && introResolved && isSlideReady}
-                  autoPlayNonce={autoPlayNonce}
-                  dockMode={true}
-                  compact={isFullscreenActive}
-                  minimalFullscreenMode={false}
-                  hideTranscriptBox={true}
-                  showWaveform={true}
-                  captionsOpen={fullScriptOpen}
-                  onToggleCaptions={() => setFullScriptOpen((prev) => !prev)}
-                  isFullscreen={isFullscreenActive}
-                  onToggleFullscreen={() => handleToggleFullscreen()}
-                  jumpToWordRequest={jumpWordReq}
-                  onActiveWordChange={setActiveWordIndex}
-                  onActiveSentenceChange={(sIdx, sList) => {
-                    setActiveSentenceIdx(sIdx);
-                    setSpokenSentenceCount(sList.length);
-                    setSpokenSentencesList(sList);
-                  }}
-                  onProgressChange={(ratio) => {
-                    setPlaybackRatio(ratio);
-                    if (ratio < 0.99) {
-                      setHasFinishedPlayback(false);
-                    }
-                  }}
-                  onPlaybackFinished={handleSceneAudioFinished}
-                  onPlaybackStatusChange={(nextStatus) => {
-                    setVoiceStatus(nextStatus);
-                    if (nextStatus === 'paused' || nextStatus === 'loading' || nextStatus === 'blocked') {
-                      clearAutoAdvanceTimer();
-                    }
-                  }}
-                  rightActions={
-                    isFullscreenActive ? renderFullscreenPillActions() : renderBottomDockActions()
-                  }
-                />
-              </div>
-            </div>
+                {isLoading && assistantMessages.length === 0 && !isFullscreenActive && (
+                  <div
+                    aria-live="polite"
+                    className="shrink-0 rounded-xl border border-[#8B5CF6]/45 bg-[#12183A]/90 px-3 py-1.5 flex items-center gap-2 text-xs text-[#DDD6FE]"
+                  >
+                    <Compass className="w-3.5 h-3.5 animate-spin text-[#B6F36A] shrink-0" aria-hidden="true" />
+                    <span>
+                      {t({
+                        en: 'Preparing live AI presentation & voice narration...',
+                        ar: 'جاري تحضير شرائح العرض التفاعلية وصوت المدرس الذكي...',
+                        fr: 'Préparation des diapositives IA et de la narration vocale...',
+                        es: 'Preparando la presentación interactiva y narración por voz...',
+                        de: 'Interaktive KI-Präsentation & Sprachausgabe werden vorbereitet...',
+                        tr: 'Canlı YZ sunumu ve sesli anlatım hazırlanıyor...',
+                      })}
+                    </span>
+                  </div>
+                )}
 
-            {/* Ask AI Teacher Floating Sheet — mounted INSIDE visualStageRef so it stays visible & interactive in Fullscreen */}
-            {askDrawerOpen && (
-              <div
-                role="dialog"
-                aria-label={t({
-                  en: 'Ask AI Teacher',
-                  ar: 'اسأل المدرس الذكي',
-                  fr: 'Demander au Professeur IA',
-                  es: 'Preguntar al Profesor IA',
-                  de: 'KI-Lehrer fragen',
-                  tr: 'YZ Öğretmene Sor',
-                })}
-                className="fixed inset-x-3 bottom-4 sm:bottom-6 sm:inset-x-auto sm:end-6 sm:w-[460px] z-[90] rounded-3xl border border-[#8B5CF6]/55 bg-[#0B1026]/98 p-4 shadow-[0_24px_64px_-12px_rgba(139,92,246,0.75)] backdrop-blur-xl space-y-3"
-              >
+                {/* 1. Full-Viewport Presentation Slide Canvas */}
+                <VideoSceneStage
+                  scenes={activeScenes}
+                  activeSceneIndex={activeSceneIndex}
+                  lessonTitle={lesson.title}
+                  onSelectScene={handleSelectScene}
+                  board={activeVisualBoard}
+                  isLiveAiBoard={isLiveVisual}
+                  language={preferredLanguage}
+                  categoryId={subSkill.categoryId}
+                  playbackRatio={playbackRatio}
+                  isPlaying={voiceStatus === 'playing'}
+                  revealedCount={progressiveState.revealedCount}
+                  activeElementIndex={progressiveState.activeIndex}
+                  totalVisualSteps={visualSteps.length}
+                  revealAll={effectiveRevealAll}
+                  onToggleRevealAll={() => setRevealAllOverride((prev) => !prev)}
+                  activeInspectLabel={activeInspectLabel}
+                  onInspectElement={handleInspectVisualElement}
+                  onPracticePrompt={(p) => void sendToTeacher(p, 'test-knowledge')}
+                  onSlideReadyChange={setIsSlideReady}
+                />
+
+                {/* 2. Expandable Live Captions & Full Script Drawer (always available when toggled, including fullscreen) */}
+                {fullScriptOpen && (
+                  <div
+                    className={`shrink-0 overflow-y-auto space-y-2 rounded-2xl border border-[#8B5CF6]/45 bg-[#080C1B]/98 p-2.5 ${
+                      isFullscreenActive ? 'max-h-36 sm:max-h-40' : 'max-h-44'
+                    }`}
+                  >
+                    <SyncedSubtitleBar
+                      markdown={spokenSceneText}
+                      activeWordIndex={activeWordIndex}
+                      language={preferredLanguage}
+                      fullScriptOpen={fullScriptOpen}
+                      hideInlineCcButton={true}
+                      onToggleFullScript={() => setFullScriptOpen((prev) => !prev)}
+                      onWordClick={(wIdx) => {
+                        setHasFinishedPlayback(false);
+                        setJumpWordReq({ wordIndex: wIdx, nonce: Date.now() });
+                      }}
+                      hint={activeAssistantMsg?.hint}
+                    />
+                    {fullScriptMarkdown !== spokenSceneText && (
+                      <div className="rounded-xl border border-white/10 bg-[#0A0F24]/90 p-3 text-xs text-[#E5E7EB] leading-relaxed whitespace-pre-line">
+                        {fullScriptMarkdown}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 3. Dedicated Non-Overlapping Presenter Bar + Unified Audio Dock */}
+                <div
+                  className={`shrink-0 space-y-1.5 ${
+                    isFullscreenActive
+                      ? 'rounded-2xl border border-[#8B5CF6]/35 bg-[#080D1F]/95 px-2.5 py-2 sm:px-3.5 sm:py-2.5 shadow-[0_12px_32px_-12px_rgba(0,0,0,0.85)]'
+                      : ''
+                  }`}
+                >
+                  {!isFullscreenActive && (
+                    <AiTeacherCharacter
+                      scaleMode="hud"
+                      state={teacherState}
+                      language={preferredLanguage}
+                      calloutText={activeSentenceText || characterCalloutText}
+                      pointingTarget={pointingTarget}
+                      onClick={() => setAskDrawerOpen((prev) => !prev)}
+                    />
+                  )}
+                  <div className="w-full">
+                    <VoiceTeacherPlayer
+                      text={spokenSceneText}
+                      language={preferredLanguage}
+                      isActive={phase === 'explain'}
+                      autoPlay={autoVoice && introResolved && isSlideReady && phase === 'explain'}
+                      autoPlayNonce={autoPlayNonce}
+                      dockMode={true}
+                      compact={isFullscreenActive}
+                      minimalFullscreenMode={false}
+                      hideTranscriptBox={true}
+                      showWaveform={true}
+                      captionsOpen={fullScriptOpen}
+                      onToggleCaptions={() => setFullScriptOpen((prev) => !prev)}
+                      isFullscreen={isFullscreenActive}
+                      onToggleFullscreen={() => handleToggleFullscreen()}
+                      jumpToWordRequest={jumpWordReq}
+                      onActiveWordChange={setActiveWordIndex}
+                      onActiveSentenceChange={(sIdx, sList) => {
+                        setActiveSentenceIdx(sIdx);
+                        setSpokenSentenceCount(sList.length);
+                        setSpokenSentencesList(sList);
+                      }}
+                      onProgressChange={(ratio) => {
+                        setPlaybackRatio(ratio);
+                        if (ratio < 0.99) {
+                          setHasFinishedPlayback(false);
+                        }
+                      }}
+                      onPlaybackFinished={handleSceneAudioFinished}
+                      onPlaybackStatusChange={(nextStatus) => {
+                        setVoiceStatus(nextStatus);
+                        if (nextStatus === 'paused' || nextStatus === 'loading' || nextStatus === 'blocked') {
+                          clearAutoAdvanceTimer();
+                        }
+                      }}
+                      rightActions={
+                        isFullscreenActive ? renderFullscreenPillActions() : renderBottomDockActions()
+                      }
+                    />
+                  </div>
+                </div>
+
+                {/* Ask AI Teacher Floating Sheet — mounted inside visualStageRef above fullscreen dock */}
+                {askDrawerOpen && (
+                  <div
+                    role="dialog"
+                    aria-label={t({
+                      en: 'Ask AI Teacher',
+                      ar: 'اسأل المدرس الذكي',
+                      fr: 'Demander au Professeur IA',
+                      es: 'Preguntar al Profesor IA',
+                      de: 'KI-Lehrer fragen',
+                      tr: 'YZ Öğretmene Sor',
+                    })}
+                    className="fixed inset-x-3 bottom-16 sm:bottom-20 sm:inset-x-auto sm:end-6 sm:w-[460px] z-[160] rounded-3xl border border-[#8B5CF6]/55 bg-[#0B1026]/98 p-4 shadow-[0_24px_64px_-12px_rgba(139,92,246,0.75)] backdrop-blur-xl space-y-3"
+                  >
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
                   <div className="flex items-center gap-2">
                     <UiKitIcon name="icon-brain" size="sm" glow="purple" />
@@ -2518,9 +2636,15 @@ export function LessonTheater({
                 </form>
 
                 {micNotice && <p className="text-xs text-amber-300 leading-snug">{micNotice}</p>}
-              </div>
-            )}
-          </section>
+                  </div>
+                )}
+              </section>
+            );
+
+            return isFullscreenActive && typeof document !== 'undefined'
+              ? createPortal(explainStageNode, document.body)
+              : explainStageNode;
+          })()
         ) : (
           /* PRACTICE, HONEST AI EVALUATION & GAMIFIED REWARD CARD */
           <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -2622,86 +2746,239 @@ export function LessonTheater({
                 })}
               </div>
 
-              <div className="rounded-xl border border-white/10 bg-[#080C1B]/90 p-4 space-y-3">
-                <p className="text-xs font-semibold text-[#C4B5FD]">
-                  {t({
-                    en: 'Quick Comprehension Check:',
-                    ar: 'تحقق سريع من الفهم:',
-                    fr: 'Vérification rapide :',
-                    es: 'Comprobación rápida de comprensión:',
-                    de: 'Kurze Verständnisprüfung:',
-                    tr: 'Hızlı Anlama Kontrolü:',
-                  })}
-                </p>
-                <p className="text-sm font-medium text-[#F3F4F6]">{lesson.quiz.question}</p>
-                <div className="space-y-1.5">
-                  {lesson.quiz.options.map((opt, idx) => {
-                    const selected = selectedQuizOption === idx;
-                    const isCorrectOpt = idx === lesson.quiz.correctIndex;
-                    let optClass =
-                      'border-white/10 bg-[#121933]/70 hover:border-[#8B5CF6]/50 text-[#D1D5DB]';
-                    if (quizChecked && selected && isCorrectOpt) {
-                      optClass = 'border-[#B6F36A] bg-[#B6F36A]/15 text-[#F3F4F6]';
-                    } else if (quizChecked && selected && !isCorrectOpt) {
-                      optClass = 'border-amber-400/70 bg-amber-500/10 text-amber-100';
-                    } else if (selected) {
-                      optClass = 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[#F3F4F6]';
-                    }
+              {activeCurriculumLesson && activeCurriculumLesson.quiz.questions.length > 1 ? (
+                <div className="rounded-xl border border-white/10 bg-[#080C1B]/90 p-4 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-semibold text-[#C4B5FD]">
+                      {t({
+                        en: 'Lesson Mastery Check:',
+                        ar: 'اختبار التحقق من الفهم:',
+                        fr: 'Vérification de compréhension :',
+                        es: 'Comprobación de comprensión:',
+                        de: 'Verständnisprüfung:',
+                        tr: 'Anlama Kontrolü:',
+                      })}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setMultiQuizChecked(true)}
+                      className="min-h-[30px] px-3 py-1 rounded-lg border border-[#8B5CF6]/45 bg-[#8B5CF6]/15 hover:bg-[#8B5CF6]/25 text-[11px] font-semibold text-[#DDD6FE]"
+                    >
+                      {t({
+                        en: 'Check Answers',
+                        ar: 'تحقق من الإجابات',
+                        fr: 'Vérifier',
+                        es: 'Comprobar',
+                        de: 'Prüfen',
+                        tr: 'Kontrol Et',
+                      })}
+                    </button>
+                  </div>
+
+                  {activeCurriculumLesson.quiz.questions.map((qItem, qIdx) => {
+                    const picked = multiQuizAnswers[qIdx];
+                    const isQCorrect = picked === qItem.correctIndex;
                     return (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => {
-                          setSelectedQuizOption(idx);
-                          setQuizChecked(true);
-                        }}
-                        className={`w-full text-start rounded-lg border px-3 py-2 text-xs flex items-center gap-2.5 transition-colors ${optClass}`}
-                      >
-                        <span className="font-mono-num font-bold px-1.5 py-0.5 rounded bg-[#080C1B] border border-white/10">
-                          {String.fromCharCode(65 + idx)}
-                        </span>
-                        <span>{opt}</span>
-                      </button>
+                      <div key={qItem.id} className="space-y-2 pt-2 border-t border-white/10 first:border-t-0 first:pt-0">
+                        <p className="text-sm font-medium text-[#F3F4F6]">
+                          {qIdx + 1}. {qItem.prompt}
+                        </p>
+                        <div className="space-y-1.5">
+                          {qItem.options.map((opt, idx) => {
+                            const selected = picked === idx;
+                            const isCorrectOpt = idx === qItem.correctIndex;
+                            let optClass =
+                              'border-white/10 bg-[#121933]/70 hover:border-[#8B5CF6]/50 text-[#D1D5DB]';
+                            if (multiQuizChecked && selected && isCorrectOpt) {
+                              optClass = 'border-[#B6F36A] bg-[#B6F36A]/15 text-[#F3F4F6]';
+                            } else if (multiQuizChecked && selected && !isCorrectOpt) {
+                              optClass = 'border-amber-400/70 bg-amber-500/10 text-amber-100';
+                            } else if (selected) {
+                              optClass = 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[#F3F4F6]';
+                            }
+                            return (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() =>
+                                  setMultiQuizAnswers((prev) => ({ ...prev, [qIdx]: idx }))
+                                }
+                                className={`w-full text-start rounded-lg border px-3 py-2 text-xs flex items-center gap-2.5 transition-colors ${optClass}`}
+                              >
+                                <span className="font-mono-num font-bold px-1.5 py-0.5 rounded bg-[#080C1B] border border-white/10">
+                                  {String.fromCharCode(65 + idx)}
+                                </span>
+                                <span>{opt}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {multiQuizChecked && typeof picked === 'number' && (
+                          <p className={`text-xs ${isQCorrect ? 'text-[#B6F36A]' : 'text-amber-300'}`}>
+                            {qItem.explanation}
+                          </p>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
-                {quizChecked && (
-                  <p className={`text-xs ${isQuizCorrect ? 'text-[#B6F36A]' : 'text-amber-300'}`}>
-                    {lesson.quiz.explanation}
+              ) : (
+                <div className="rounded-xl border border-white/10 bg-[#080C1B]/90 p-4 space-y-3">
+                  <p className="text-xs font-semibold text-[#C4B5FD]">
+                    {t({
+                      en: 'Quick Comprehension Check:',
+                      ar: 'تحقق سريع من الفهم:',
+                      fr: 'Vérification rapide :',
+                      es: 'Comprobación rápida de comprensión:',
+                      de: 'Kurze Verständnisprüfung:',
+                      tr: 'Hızlı Anlama Kontrolü:',
+                    })}
                   </p>
-                )}
-              </div>
+                  <p className="text-sm font-medium text-[#F3F4F6]">{lesson.quiz.question}</p>
+                  <div className="space-y-1.5">
+                    {lesson.quiz.options.map((opt, idx) => {
+                      const selected = selectedQuizOption === idx;
+                      const isCorrectOpt = idx === lesson.quiz.correctIndex;
+                      let optClass =
+                        'border-white/10 bg-[#121933]/70 hover:border-[#8B5CF6]/50 text-[#D1D5DB]';
+                      if (quizChecked && selected && isCorrectOpt) {
+                        optClass = 'border-[#B6F36A] bg-[#B6F36A]/15 text-[#F3F4F6]';
+                      } else if (quizChecked && selected && !isCorrectOpt) {
+                        optClass = 'border-amber-400/70 bg-amber-500/10 text-amber-100';
+                      } else if (selected) {
+                        optClass = 'border-[#8B5CF6] bg-[#8B5CF6]/20 text-[#F3F4F6]';
+                      }
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            setSelectedQuizOption(idx);
+                            setQuizChecked(true);
+                          }}
+                          className={`w-full text-start rounded-lg border px-3 py-2 text-xs flex items-center gap-2.5 transition-colors ${optClass}`}
+                        >
+                          <span className="font-mono-num font-bold px-1.5 py-0.5 rounded bg-[#080C1B] border border-white/10">
+                            {String.fromCharCode(65 + idx)}
+                          </span>
+                          <span>{opt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {quizChecked && (
+                    <p className={`text-xs ${isQuizCorrect ? 'text-[#B6F36A]' : 'text-amber-300'}`}>
+                      {lesson.quiz.explanation}
+                    </p>
+                  )}
+                </div>
+              )}
 
-              <div className="space-y-2">
-                <label
-                  htmlFor="theater-exercise-answer"
-                  className="block text-xs font-semibold text-[#DDD6FE]"
-                >
-                  {t({
-                    en: 'Write your practical solution here for AI Teacher review:',
-                    ar: 'اكتب إجابتك العملية هنا ليراجعها المعلّم الذكي:',
-                    fr: 'Rédigez votre réponse pratique ici pour l’évaluation du Professeur IA :',
-                    es: 'Escribe tu solución práctica aquí para revisión del Profesor IA:',
-                    de: 'Schreibe deine Praxislösung hier für die KI-Lehrerprüfung:',
-                    tr: 'YZ Öğretmen incelemesi için pratik çözümünü buraya yaz:',
-                  })}
-                </label>
-                <textarea
-                  id="theater-exercise-answer"
-                  rows={5}
-                  value={practiceNotes}
-                  onChange={(e) => setPracticeNotes(e.target.value)}
-                  placeholder={t({
-                    en: 'Write your problem breakdown, solution steps, or code...',
-                    ar: 'اكتب خطوات الحل، المثال، أو الكود الخاص بك...',
-                    fr: 'Décrivez votre raisonnement, vos étapes ou votre code...',
-                    es: 'Escribe tu desglose del problema, pasos de solución o código...',
-                    de: 'Schreibe deine Problemanalyse, Lösungsschritte oder Code...',
-                    tr: 'Problem analizini, çözüm adımlarını veya kodunu yaz...',
-                  })}
-                  className="w-full p-3.5 rounded-xl border border-[#8B5CF6]/30 bg-[#070A16] text-sm text-[#F3F4F6] placeholder:text-[#9CA3AF]/60 focus:outline-none focus:border-[#8B5CF6]"
-                />
-              </div>
+              {activeCurriculumLesson ? (
+                <div className="space-y-3">
+                  <PythonCodeEditor
+                    exercise={activeCurriculumLesson.exercise}
+                    code={pythonCode}
+                    onChange={(nextCode) => {
+                      setPythonCode(nextCode);
+                      setPracticeNotes(nextCode);
+                    }}
+                    onReviewCode={handleEvaluateExercise}
+                    onRequestHint={async () => {
+                      setShowExerciseHint(true);
+                    }}
+                    onLocalTestScored={(score, feedback) => {
+                      const passed = score >= 70;
+                      const localResult: LessonEvaluationResult = {
+                        score,
+                        passed,
+                        summary: feedback,
+                        strengths: passed
+                          ? [
+                              t({
+                                en: 'Python code compiled cleanly and passed automated unit verification checks.',
+                                ar: 'تم تشغيل كود بايثون بنجاح واجتياز اختبارات التحقق التلقائية.',
+                                fr: 'Code Python exécuté et validé par les tests unitaires.',
+                                es: 'Código Python ejecutado y validado con pruebas unitarias.',
+                                de: 'Python-Code fehlerfrei ausgeführt und alle Tests bestanden.',
+                                tr: 'Python kodu çalıştırıldı ve birim testlerini geçti.',
+                              }),
+                            ]
+                          : [],
+                        mistakes: passed ? [] : [feedback],
+                        improvementGuidance: passed
+                          ? t({
+                              en: 'Great work! You can now mark this lesson completed and unlock the next one.',
+                              ar: 'عمل ممتاز! يمكنك الآن اعتماد الدرس والانتقال مباشرة للدرس التالي.',
+                              fr: 'Excellent travail ! Vous pouvez passer à la leçon suivante.',
+                              es: '¡Excelente! Ahora puedes completar esta lección y avanzar.',
+                              de: 'Super! Du kannst jetzt zur nächsten Lektion wechseln.',
+                              tr: 'Harika iş! Bu dersi tamamlayıp sonraki derse geçebilirsin.',
+                            })
+                          : t({
+                              en: 'Inspect the console traceback or assertion output above, refine your Python code, and click Run & Test Python again.',
+                              ar: 'راجع مخرجات الخطأ في شاشة بايثون أعلاه وعدّل الكود ثم أعد التشغيل.',
+                              fr: 'Inspectez la console ci-dessus, corrigez votre code et relancez les tests.',
+                              es: 'Revisa la salida en consola, ajusta tu código y vuelve a probar.',
+                              de: 'Prüfe die Konsolenausgabe oben, korrigiere deinen Code und teste erneut.',
+                              tr: 'Yukarıdaki konsol çıktısını incele, kodunu düzelt ve tekrar test et.',
+                            }),
+                        nextRecommendation: nextLesson
+                          ? nextLesson.title
+                          : lesson.title,
+                        cycleStage: passed ? 'apply' : 'improve',
+                        applyChallenge:
+                          activeCurriculumLesson.exercise.expectedBehavior ||
+                          lesson.exercise.prompt,
+                        evaluatedAt: new Date().toISOString(),
+                      };
+                      setEvalError(null);
+                      setEvalResult(localResult);
+                      saveLessonEvaluationScore(subSkill.id, lesson.id, score);
+                      setCycleStage(passed ? 'apply' : 'improve');
+                      if (onStructuredLessonPracticeSave) {
+                        void onStructuredLessonPracticeSave(lesson.id, score, feedback, pythonCode);
+                      }
+                    }}
+                    isReviewing={evalLoading}
+                    aiAvailable={tutorAvailable}
+                    lastFeedback={evalResult?.summary}
+                    lastScore={evalResult?.score}
+                    language={preferredLanguage}
+                  />
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <label
+                    htmlFor="theater-exercise-answer"
+                    className="block text-xs font-semibold text-[#DDD6FE]"
+                  >
+                    {t({
+                      en: 'Write your practical solution here for AI Teacher review:',
+                      ar: 'اكتب إجابتك العملية هنا ليراجعها المعلّم الذكي:',
+                      fr: 'Rédigez votre réponse pratique ici pour l’évaluation du Professeur IA :',
+                      es: 'Escribe tu solución práctica aquí para revisión del Profesor IA:',
+                      de: 'Schreibe deine Praxislösung hier für die KI-Lehrerprüfung:',
+                      tr: 'YZ Öğretmen incelemesi için pratik çözümünü buraya yaz:',
+                    })}
+                  </label>
+                  <textarea
+                    id="theater-exercise-answer"
+                    rows={5}
+                    value={practiceNotes}
+                    onChange={(e) => setPracticeNotes(e.target.value)}
+                    placeholder={t({
+                      en: 'Write your problem breakdown, solution steps, or code...',
+                      ar: 'اكتب خطوات الحل، المثال، أو الكود الخاص بك...',
+                      fr: 'Décrivez votre raisonnement, vos étapes ou votre code...',
+                      es: 'Escribe tu desglose del problema, pasos de solución o código...',
+                      de: 'Schreibe deine Problemanalyse, Lösungsschritte oder Code...',
+                      tr: 'Problem analizini, çözüm adımlarını veya kodunu yaz...',
+                    })}
+                    className="w-full p-3.5 rounded-xl border border-[#8B5CF6]/30 bg-[#070A16] text-sm text-[#F3F4F6] placeholder:text-[#9CA3AF]/60 focus:outline-none focus:border-[#8B5CF6]"
+                  />
+                </div>
+              )}
 
               {evalError && (
                 <div
@@ -2923,6 +3200,7 @@ export function LessonTheater({
                   <VoiceTeacherPlayer
                     text={`${evalResult.summary} ${evalResult.improvementGuidance}`}
                     language={preferredLanguage}
+                    isActive={phase === 'practice'}
                     compact
                     hideTranscriptBox
                     showWaveform={false}

@@ -29,6 +29,7 @@ import {
   AiVoicePreset,
   FLUENT_AI_VOICES,
   getDefaultSpeedForLanguage,
+  getLocalizedAiVoiceLabel,
   getPreferredAiVoice,
   setPreferredAiVoice,
   translateTriOrMulti,
@@ -52,6 +53,7 @@ interface VoiceTeacherPlayerProps {
   isFullscreen?: boolean;
   onToggleFullscreen?: () => void;
   jumpToWordRequest?: { wordIndex: number; nonce: number } | null;
+  isActive?: boolean;
   onActiveWordChange?: (wordIndex: number) => void;
   onActiveSentenceChange?: (sentenceIndex: number, sentences: string[]) => void;
   onProgressChange?: (ratio: number) => void;
@@ -76,13 +78,14 @@ export function VoiceTeacherPlayer({
   isFullscreen = false,
   onToggleFullscreen,
   jumpToWordRequest = null,
+  isActive = true,
   onActiveWordChange,
   onActiveSentenceChange,
   onProgressChange,
   onPlaybackFinished,
   onPlaybackStatusChange,
 }: VoiceTeacherPlayerProps) {
-  const sentences = useMemo(() => prepareSpeechSentences(text), [text]);
+  const sentences = useMemo(() => prepareSpeechSentences(text, language), [text, language]);
   const wordPlan = useMemo(() => extractSpokenWordPlan(text), [text]);
 
   const [status, setStatus] = useState<EnginePlaybackStatus>('idle');
@@ -184,6 +187,13 @@ export function VoiceTeacherPlayer({
     engineRef.current?.setSpeed(nextDefault);
   }, [language]);
 
+  useEffect(() => {
+    if (!isActive) {
+      lastPlayKeyRef.current = null;
+      engineRef.current?.stop(true);
+    }
+  }, [isActive]);
+
   // Stop & auto-play when scene narration text or language changes
   const lastPlayKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -193,7 +203,7 @@ export function VoiceTeacherPlayer({
     setCurrentTimeSec(0);
     setDurationSec(0);
 
-    if (!autoPlay || wordPlan.words.length === 0) {
+    if (!isActive || !autoPlay || wordPlan.words.length === 0) {
       lastPlayKeyRef.current = null;
       engine.stop(true);
       return;
@@ -210,7 +220,7 @@ export function VoiceTeacherPlayer({
       prefetchNextText: prefetchText,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text, language, autoPlay, autoPlayNonce]);
+  }, [text, language, autoPlay, autoPlayNonce, isActive]);
 
   // If browser blocked initial autoplay before first gesture, unlock on next tap
   useEffect(() => {
@@ -323,12 +333,30 @@ export function VoiceTeacherPlayer({
 
   if (minimalFullscreenMode) {
     return (
-      <div className="inline-flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-full border border-white/15 bg-[#0A0F24]/90 px-3 py-1.5 shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
+      <div className="w-full max-w-full min-w-0 inline-flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 rounded-2xl border border-white/15 bg-[#0A0F24]/95 px-3 py-2 shadow-[0_12px_36px_rgba(0,0,0,0.45)]">
         <button
           type="button"
           disabled={status === 'loading'}
           onClick={handlePlayPause}
-          aria-label={status === 'playing' ? 'Pause voice' : 'Play voice'}
+          aria-label={
+            status === 'playing'
+              ? translateTriOrMulti(language, {
+                  en: 'Pause voice',
+                  ar: 'إيقاف الصوت مؤقتاً',
+                  fr: 'Mettre la voix en pause',
+                  es: 'Pausar voz',
+                  de: 'Stimme pausieren',
+                  tr: 'Sesi duraklat',
+                })
+              : translateTriOrMulti(language, {
+                  en: 'Play voice',
+                  ar: 'تشغيل الصوت',
+                  fr: 'Lire la voix',
+                  es: 'Reproducir voz',
+                  de: 'Stimme abspielen',
+                  tr: 'Sesi oynat',
+                })
+          }
           className={`h-8 min-w-[34px] px-2.5 rounded-full sq-btn-primary text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-55 shrink-0 ${
             status === 'blocked' ? 'ring-2 ring-[#B6F36A]' : ''
           }`}
@@ -356,8 +384,31 @@ export function VoiceTeacherPlayer({
 
         <button
           type="button"
+          onClick={handleVoiceCycle}
+          aria-label={translateTriOrMulti(language, {
+            en: 'Switch AI teacher voice',
+            ar: 'تبديل صوت المعلم الذكي',
+            fr: 'Changer la voix du mentor',
+            es: 'Cambiar voz del mentor',
+            de: 'Lehrerstimme wechseln',
+            tr: 'Eğitmen sesini değiştir',
+          })}
+          className="h-8 px-2.5 rounded-full border border-[#8B5CF6]/40 bg-[#121936] hover:border-[#B6F36A]/60 text-[11px] font-semibold text-[#C4B5FD] inline-flex items-center shrink-0"
+        >
+          <span>{getLocalizedAiVoiceLabel(voicePreset, language)}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={handleReplay}
-          aria-label="Replay"
+          aria-label={translateTriOrMulti(language, {
+            en: 'Replay',
+            ar: 'إعادة التشغيل',
+            fr: 'Rejouer',
+            es: 'Repetir',
+            de: 'Wiederholen',
+            tr: 'Tekrarla',
+          })}
           className="h-8 w-8 rounded-full border border-white/15 bg-white/5 hover:border-[#8B5CF6]/60 text-[#E5E7EB] inline-flex items-center justify-center shrink-0"
         >
           <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -366,7 +417,25 @@ export function VoiceTeacherPlayer({
         <button
           type="button"
           onClick={handleToggleMute}
-          aria-label={isMuted || volume === 0 ? 'Unmute voice' : 'Mute voice'}
+          aria-label={
+            isMuted || volume === 0
+              ? translateTriOrMulti(language, {
+                  en: 'Unmute voice',
+                  ar: 'إلغاء كتم الصوت',
+                  fr: 'Réactiver le son',
+                  es: 'Activar sonido',
+                  de: 'Ton einschalten',
+                  tr: 'Sesi aç',
+                })
+              : translateTriOrMulti(language, {
+                  en: 'Mute voice',
+                  ar: 'كتم الصوت',
+                  fr: 'Couper le son',
+                  es: 'Silenciar voz',
+                  de: 'Ton stummschalten',
+                  tr: 'Sesi kapat',
+                })
+          }
           className="h-8 w-8 rounded-full border border-white/15 bg-white/5 text-[#C4B5FD] hover:text-[#B6F36A] inline-flex items-center justify-center shrink-0"
         >
           {isMuted || volume === 0 ? (
@@ -382,7 +451,14 @@ export function VoiceTeacherPlayer({
           <button
             type="button"
             onClick={onToggleFullscreen}
-            aria-label="Exit fullscreen"
+            aria-label={translateTriOrMulti(language, {
+              en: 'Exit fullscreen',
+              ar: 'إنهاء ملء الشاشة',
+              fr: 'Quitter le plein écran',
+              es: 'Salir de pantalla completa',
+              de: 'Vollbild beenden',
+              tr: 'Tam ekrandan çık',
+            })}
             className="h-8 w-8 rounded-full border border-white/15 bg-white/5 hover:border-[#B6F36A]/60 text-[#DDD6FE] inline-flex items-center justify-center shrink-0"
           >
             <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -396,159 +472,193 @@ export function VoiceTeacherPlayer({
     <div
       className={
         dockMode
-          ? 'w-full space-y-2'
-          : 'rounded-2xl border border-[#8B5CF6]/35 bg-[#0A0F24]/95 px-3 py-2 space-y-1.5'
+          ? 'w-full max-w-full min-w-0 space-y-2'
+          : 'w-full max-w-full min-w-0 rounded-2xl border border-[#8B5CF6]/35 bg-[#0A0F24]/95 px-3 py-2.5 space-y-2'
       }
     >
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-1.5 sm:gap-2">
-        {/* Clean Single-Voice Audio Controls */}
-        <div className="flex items-center gap-1.5 sm:gap-2 flex-1 min-w-0">
-          <button
-            type="button"
-            disabled={status === 'loading'}
-            onClick={handlePlayPause}
-            aria-label={status === 'playing' ? 'Pause voice' : 'Play voice'}
-            className={`h-8 sm:h-10 min-w-[34px] sm:min-w-[40px] px-2.5 sm:px-3 rounded-full sq-btn-primary text-white text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-55 whitespace-nowrap shrink-0 shadow-[0_0_18px_-4px_rgba(139,92,246,0.8)] ${
-              status === 'blocked' ? 'ring-2 ring-[#B6F36A]' : ''
-            }`}
-          >
-            {status === 'loading' ? (
-              <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" aria-hidden="true" />
-            ) : status === 'playing' ? (
-              <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" aria-hidden="true" />
-            ) : (
-              <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" aria-hidden="true" />
-            )}
-            {(status === 'blocked' || status === 'loading' || !compact) && (
-              <span className={status === 'blocked' ? 'inline' : 'hidden sm:inline'}>
-                {status === 'loading'
+      {/* Row 1: Primary Transport + Full-Width Scrubber + Clock + Mute (never overflows horizontally) */}
+      <div className="w-full min-w-0 flex items-center gap-2 sm:gap-2.5">
+        <button
+          type="button"
+          disabled={status === 'loading'}
+          onClick={handlePlayPause}
+          aria-label={status === 'playing' ? 'Pause voice' : 'Play voice'}
+          className={`h-8 sm:h-9 min-w-[34px] px-2.5 sm:px-3.5 rounded-full sq-btn-primary text-white text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1.5 disabled:opacity-55 whitespace-nowrap shrink-0 shadow-[0_0_18px_-4px_rgba(139,92,246,0.8)] ${
+            status === 'blocked' ? 'ring-2 ring-[#B6F36A]' : ''
+          }`}
+        >
+          {status === 'loading' ? (
+            <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin" aria-hidden="true" />
+          ) : status === 'playing' ? (
+            <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" aria-hidden="true" />
+          ) : (
+            <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-current" aria-hidden="true" />
+          )}
+          {(status === 'blocked' || status === 'loading' || !compact) && (
+            <span className={status === 'blocked' ? 'inline' : 'hidden sm:inline'}>
+              {status === 'loading'
+                ? translateTriOrMulti(language, {
+                    en: 'Loading...',
+                    ar: 'جاري...',
+                    fr: 'Chargement...',
+                    es: 'Cargando...',
+                    de: 'Lädt...',
+                    tr: 'Yükleniyor...',
+                  })
+                : status === 'blocked'
                   ? translateTriOrMulti(language, {
-                      en: 'Loading...',
-                      ar: 'جاري...',
-                      fr: 'Chargement...',
-                      es: 'Cargando...',
-                      de: 'Lädt...',
-                      tr: 'Yükleniyor...',
+                      en: 'Enable Voice',
+                      ar: 'اضغط لتشغيل الصوت',
+                      fr: 'Activer le son',
+                      es: 'Activar voz',
+                      de: 'Ton aktivieren',
+                      tr: 'Sesi Etkinleştir',
                     })
-                  : status === 'blocked'
+                  : status === 'playing'
                     ? translateTriOrMulti(language, {
-                        en: 'Enable Voice',
-                        ar: 'اضغط لتشغيل الصوت',
-                        fr: 'Activer le son',
-                        es: 'Activar voz',
-                        de: 'Ton aktivieren',
-                        tr: 'Sesi Etkinleştir',
+                        en: 'Pause',
+                        ar: 'إيقاف مؤقت',
+                        fr: 'Pause',
+                        es: 'Pausa',
+                        de: 'Pause',
+                        tr: 'Duraklat',
                       })
-                    : status === 'playing'
+                    : status === 'paused'
                       ? translateTriOrMulti(language, {
-                          en: 'Pause',
-                          ar: 'إيقاف',
-                          fr: 'Pause',
-                          es: 'Pausa',
-                          de: 'Pause',
-                          tr: 'Duraklat',
+                          en: 'Resume',
+                          ar: 'متابعة',
+                          fr: 'Reprendre',
+                          es: 'Reanudar',
+                          de: 'Fortsetzen',
+                          tr: 'Devam Et',
                         })
-                      : status === 'paused'
-                        ? translateTriOrMulti(language, {
-                            en: 'Resume',
-                            ar: 'متابعة',
-                            fr: 'Reprendre',
-                            es: 'Reanudar',
-                            de: 'Fortsetzen',
-                            tr: 'Devam Et',
-                          })
-                        : translateTriOrMulti(language, {
-                            en: 'Listen',
-                            ar: 'استماع',
-                            fr: 'Écouter',
-                            es: 'Escuchar',
-                            de: 'Anhören',
-                            tr: 'Dinle',
-                          })}
-              </span>
-            )}
-          </button>
+                      : translateTriOrMulti(language, {
+                          en: 'Listen',
+                          ar: 'استماع',
+                          fr: 'Écouter',
+                          es: 'Escuchar',
+                          de: 'Anhören',
+                          tr: 'Dinle',
+                        })}
+            </span>
+          )}
+        </button>
 
-          <span className="font-mono-num text-[10px] sm:text-[11px] text-[#E5E7EB] whitespace-nowrap shrink-0 tabular-nums">
-            {formatAudioClock(currentTimeSec)} / {formatAudioClock(displayedTotal)}
-          </span>
+        <span className="font-mono-num text-[10px] sm:text-[11px] text-[#E5E7EB] whitespace-nowrap shrink-0 tabular-nums">
+          {formatAudioClock(currentTimeSec)} / {formatAudioClock(displayedTotal)}
+        </span>
 
-          <div className="flex-1 min-w-[44px] flex items-center">
+        <div className="flex-1 min-w-[60px] flex items-center">
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={Math.round(progressRatio * 100)}
+            aria-label="Audio playback progress"
+            onChange={(e) => handleScrub(Number(e.target.value) / 100)}
+            className="w-full h-1.5 rounded-full appearance-none cursor-pointer bg-[#1E2646] accent-[#A855F7]"
+          />
+        </div>
+
+        {!compact && (
+          <div className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#0D1328] px-2 py-1 h-8 shrink-0">
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-label={
+                isMuted || volume === 0
+                  ? translateTriOrMulti(language, {
+                      en: 'Unmute voice',
+                      ar: 'إلغاء كتم الصوت',
+                      fr: 'Réactiver le son',
+                      es: 'Activar sonido',
+                      de: 'Ton einschalten',
+                      tr: 'Sesi aç',
+                    })
+                  : translateTriOrMulti(language, {
+                      en: 'Mute voice',
+                      ar: 'كتم الصوت',
+                      fr: 'Couper le son',
+                      es: 'Silenciar voz',
+                      de: 'Ton stummschalten',
+                      tr: 'Sesi kapat',
+                    })
+              }
+              className="text-[#C4B5FD] hover:text-[#B6F36A] transition-colors inline-flex items-center justify-center"
+            >
+              {isMuted || volume === 0 ? (
+                <VolumeX className="w-3.5 h-3.5 text-rose-300" aria-hidden="true" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
             <input
               type="range"
               min={0}
               max={100}
-              value={Math.round(progressRatio * 100)}
-              aria-label="Audio playback progress"
-              onChange={(e) => handleScrub(Number(e.target.value) / 100)}
-              className="w-full h-1.5 rounded-full appearance-none cursor-pointer bg-[#1E2646] accent-[#A855F7]"
+              value={Math.round((isMuted ? 0 : volume) * 100)}
+              aria-label={translateTriOrMulti(language, {
+                en: 'Voice volume',
+                ar: 'مستوى الصوت',
+                fr: 'Volume vocal',
+                es: 'Volumen de voz',
+                de: 'Lautstärke',
+                tr: 'Ses düzeyi',
+              })}
+              onChange={(e) => handleVolumeChange(Number(e.target.value) / 100)}
+              className="hidden sm:block w-14 h-1 rounded-full appearance-none cursor-pointer bg-[#1E2646] accent-[#B6F36A]"
             />
           </div>
+        )}
+      </div>
 
+      {/* Row 2: Secondary Audio Controls + Classroom Navigation Actions (cleanly wrapped inside 100% width) */}
+      <div className="w-full min-w-0 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 pt-1 border-t border-white/10">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
           <button
             type="button"
             onClick={handleSpeedCycle}
             aria-label="Speaking speed"
-            className="min-h-[30px] sm:min-h-[36px] px-2 sm:px-2.5 rounded-full border border-white/10 bg-[#121936] hover:border-[#B6F36A]/60 font-mono-num text-[10px] sm:text-[11px] font-bold text-[#DDD6FE] whitespace-nowrap shrink-0 tabular-nums"
+            className="h-8 px-2.5 rounded-xl border border-white/10 bg-[#121936] hover:border-[#B6F36A]/60 font-mono-num text-[11px] font-bold text-[#DDD6FE] whitespace-nowrap shrink-0 tabular-nums"
           >
             {speed}x
           </button>
 
-          {!compact && (
-            <button
-              type="button"
-              onClick={handleVoiceCycle}
-              aria-label="Switch AI teacher voice"
-              title={translateTriOrMulti(language, {
-                en: 'Switch AI teacher voice',
-                ar: 'تبديل نبرة المعلم الذكي',
-                fr: 'Changer la voix du mentor',
-                es: 'Cambiar voz del mentor',
-                de: 'Lehrerstimme wechseln',
-                tr: 'Eğitmen sesini değiştir',
-              })}
-              className="hidden sm:inline-flex min-h-[30px] sm:min-h-[36px] px-2.5 rounded-full border border-[#8B5CF6]/35 bg-[#121936] hover:border-[#B6F36A]/60 text-[10px] sm:text-[11px] font-semibold text-[#C4B5FD] whitespace-nowrap shrink-0 items-center gap-1"
-            >
-              <span>
-                {(() => {
-                  const meta =
-                    FLUENT_AI_VOICES.find((v) => v.id === voicePreset) ?? FLUENT_AI_VOICES[0];
-                  return language === 'ar' ? meta.arLabel : meta.label;
-                })()}
-              </span>
-            </button>
-          )}
-
-          {!compact && (
-            <div className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#0D1328] px-1.5 sm:px-2 py-0.5 sm:py-1 min-h-[30px] sm:min-h-[36px] shrink-0">
-              <button
-                type="button"
-                onClick={handleToggleMute}
-                aria-label={isMuted || volume === 0 ? 'Unmute voice' : 'Mute voice'}
-                className="text-[#C4B5FD] hover:text-[#B6F36A] transition-colors inline-flex items-center justify-center"
-              >
-                {isMuted || volume === 0 ? (
-                  <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-300" aria-hidden="true" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />
-                )}
-              </button>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                value={Math.round((isMuted ? 0 : volume) * 100)}
-                aria-label="Voice volume"
-                onChange={(e) => handleVolumeChange(Number(e.target.value) / 100)}
-                className="hidden md:block w-12 h-1 rounded-full appearance-none cursor-pointer bg-[#1E2646] accent-[#B6F36A]"
-              />
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={handleVoiceCycle}
+            aria-label={translateTriOrMulti(language, {
+              en: 'Switch AI teacher voice',
+              ar: 'تبديل نبرة المعلم الذكي',
+              fr: 'Changer la voix du mentor',
+              es: 'Cambiar voz del mentor',
+              de: 'Lehrerstimme wechseln',
+              tr: 'Eğitmen sesini değiştir',
+            })}
+            title={translateTriOrMulti(language, {
+              en: 'Switch AI teacher voice',
+              ar: 'تبديل نبرة المعلم الذكي',
+              fr: 'Changer la voix du mentor',
+              es: 'Cambiar voz del mentor',
+              de: 'Lehrerstimme wechseln',
+              tr: 'Eğitmen sesini değiştir',
+            })}
+            className="inline-flex h-8 px-2.5 rounded-xl border border-[#8B5CF6]/35 bg-[#121936] hover:border-[#B6F36A]/60 text-[11px] font-semibold text-[#C4B5FD] whitespace-nowrap shrink-0 items-center gap-1"
+          >
+            <span>{getLocalizedAiVoiceLabel(voicePreset, language)}</span>
+          </button>
 
           <button
             type="button"
             onClick={handleReplay}
-            aria-label="Replay"
+            aria-label={translateTriOrMulti(language, {
+              en: 'Replay',
+              ar: 'إعادة التشغيل',
+              fr: 'Rejouer',
+              es: 'Repetir',
+              de: 'Wiederholen',
+              tr: 'Tekrarla',
+            })}
             title={translateTriOrMulti(language, {
               en: 'Replay',
               ar: 'إعادة',
@@ -557,16 +667,33 @@ export function VoiceTeacherPlayer({
               de: 'Wiederholen',
               tr: 'Tekrarla',
             })}
-            className="min-h-[30px] min-w-[30px] sm:min-h-[36px] sm:min-w-[36px] rounded-full border border-white/10 bg-[#121933] hover:border-[#8B5CF6]/60 text-[#D1D5DB] inline-flex items-center justify-center shrink-0"
+            className="h-8 px-2 rounded-xl border border-white/10 bg-[#121933] hover:border-[#8B5CF6]/60 text-[11px] font-semibold text-[#D1D5DB] inline-flex items-center justify-center gap-1 shrink-0"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden md:inline">
+              {translateTriOrMulti(language, {
+                en: 'Replay',
+                ar: 'إعادة',
+                fr: 'Rejouer',
+                es: 'Repetir',
+                de: 'Neu',
+                tr: 'Tekrar',
+              })}
+            </span>
           </button>
 
           {(status === 'playing' || status === 'paused' || status === 'loading') && (
             <button
               type="button"
               onClick={handleStop}
-              aria-label="Stop"
+              aria-label={translateTriOrMulti(language, {
+                en: 'Stop',
+                ar: 'إيقاف',
+                fr: 'Arrêter',
+                es: 'Detener',
+                de: 'Stoppen',
+                tr: 'Durdur',
+              })}
               title={translateTriOrMulti(language, {
                 en: 'Stop',
                 ar: 'إيقاف',
@@ -575,9 +702,52 @@ export function VoiceTeacherPlayer({
                 de: 'Stoppen',
                 tr: 'Durdur',
               })}
-              className="min-h-[30px] min-w-[30px] sm:min-h-[36px] sm:min-w-[36px] rounded-full border border-rose-400/40 bg-rose-500/15 text-rose-200 inline-flex items-center justify-center shrink-0"
+              className="h-8 px-2 rounded-xl border border-rose-400/40 bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-semibold text-rose-200 inline-flex items-center justify-center gap-1 shrink-0"
             >
               <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+              <span className="hidden md:inline">
+                {translateTriOrMulti(language, {
+                  en: 'Stop',
+                  ar: 'إيقاف',
+                  fr: 'Stop',
+                  es: 'Parar',
+                  de: 'Stopp',
+                  tr: 'Dur',
+                })}
+              </span>
+            </button>
+          )}
+
+          {compact && (
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-label={
+                isMuted || volume === 0
+                  ? translateTriOrMulti(language, {
+                      en: 'Unmute voice',
+                      ar: 'إلغاء كتم الصوت',
+                      fr: 'Réactiver le son',
+                      es: 'Activar sonido',
+                      de: 'Ton einschalten',
+                      tr: 'Sesi aç',
+                    })
+                  : translateTriOrMulti(language, {
+                      en: 'Mute voice',
+                      ar: 'كتم الصوت',
+                      fr: 'Couper le son',
+                      es: 'Silenciar voz',
+                      de: 'Ton stummschalten',
+                      tr: 'Sesi kapat',
+                    })
+              }
+              className="h-8 w-8 rounded-xl border border-white/10 bg-[#121933] text-[#C4B5FD] hover:text-[#B6F36A] inline-flex items-center justify-center shrink-0"
+            >
+              {isMuted || volume === 0 ? (
+                <VolumeX className="w-3.5 h-3.5 text-rose-300" aria-hidden="true" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
             </button>
           )}
 
@@ -586,14 +756,23 @@ export function VoiceTeacherPlayer({
               type="button"
               onClick={onToggleCaptions}
               aria-expanded={captionsOpen}
-              className={`min-h-[30px] sm:min-h-[36px] px-2 sm:px-2.5 rounded-full border text-[10px] sm:text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
+              className={`h-8 px-2.5 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
                 captionsOpen
                   ? 'border-[#B6F36A]/60 bg-[#B6F36A]/15 text-[#B6F36A]'
                   : 'border-white/10 bg-[#121933] text-[#DDD6FE] hover:border-[#8B5CF6]/60'
               }`}
             >
               <Captions className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>CC</span>
+              <span>
+                {translateTriOrMulti(language, {
+                  en: 'CC',
+                  ar: 'الترجمة',
+                  fr: 'Sous-titres',
+                  es: 'Subtítulos',
+                  de: 'Untertitel',
+                  tr: 'Altyazı',
+                })}
+              </span>
             </button>
           )}
 
@@ -601,8 +780,26 @@ export function VoiceTeacherPlayer({
             <button
               type="button"
               onClick={onToggleFullscreen}
-              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-              className="min-h-[30px] min-w-[30px] sm:min-h-[36px] sm:min-w-[36px] rounded-full border border-white/10 bg-[#121933] text-[#DDD6FE] inline-flex items-center justify-center shrink-0"
+              aria-label={
+                isFullscreen
+                  ? translateTriOrMulti(language, {
+                      en: 'Exit fullscreen',
+                      ar: 'إنهاء ملء الشاشة',
+                      fr: 'Quitter le plein écran',
+                      es: 'Salir de pantalla completa',
+                      de: 'Vollbild beenden',
+                      tr: 'Tam ekrandan çık',
+                    })
+                  : translateTriOrMulti(language, {
+                      en: 'Fullscreen',
+                      ar: 'ملء الشاشة',
+                      fr: 'Plein écran',
+                      es: 'Pantalla completa',
+                      de: 'Vollbild',
+                      tr: 'Tam ekran',
+                    })
+              }
+              className="h-8 w-8 rounded-xl border border-white/10 bg-[#121933] text-[#DDD6FE] inline-flex items-center justify-center shrink-0"
             >
               {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
@@ -610,7 +807,7 @@ export function VoiceTeacherPlayer({
         </div>
 
         {rightActions && (
-          <div className="w-full lg:w-auto flex flex-wrap items-center justify-between lg:justify-end gap-1 sm:gap-2 shrink-0">
+          <div className="w-full sm:w-auto max-w-full min-w-0 flex flex-wrap items-center justify-between sm:justify-end gap-1.5">
             {rightActions}
           </div>
         )}

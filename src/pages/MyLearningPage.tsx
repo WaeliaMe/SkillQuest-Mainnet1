@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -20,6 +20,7 @@ import {
 } from '../components/ui/AssetKitPrimitives';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SectionBackdrop } from '../components/ui/SectionBackdrop';
+import { useAuth } from '../context/AuthContext';
 import { useSkillQuest } from '../context/SkillQuestContext';
 import {
   getLocalizedLearningPath,
@@ -27,9 +28,22 @@ import {
   LEARNING_PATHS,
   QUESTS,
 } from '../data/catalog';
+import { getLocalizedCurriculumCourse } from '../data/pythonCourseTranslations';
 import { getContinueLessonForSubSkill, getSubSkillById } from '../data/taxonomy';
 import { getUiCopy } from '../lib/i18n';
 import { translateTriOrMulti } from '../lib/languages';
+import { usePiUser } from '../pi/PiAuth';
+import {
+  emptyStudentProgressBundle,
+  fetchCoursesCatalog,
+  fetchStudentCurriculumProgress,
+  getContinueLessonForCourse,
+  isCurriculumAdminHandle,
+} from '../services/curriculumService';
+import type {
+  CurriculumCourse,
+  StudentCurriculumProgressBundle,
+} from '../types/skillquest';
 
 export function MyLearningPage() {
   const {
@@ -37,12 +51,59 @@ export function MyLearningPage() {
     preferredLanguage,
     navigate,
     openSubSkillLesson,
+    openCourse,
     isLessonAccessible,
     showToast,
   } = useSkillQuest();
+  const { googleUser, user: authUser } = useAuth();
+  const { user: piUser } = usePiUser();
+
   const ui = useMemo(() => getUiCopy(preferredLanguage), [preferredLanguage]);
   const t = <T,>(map: { en: T; ar?: T; fr?: T; es?: T; de?: T; tr?: T }): T =>
     translateTriOrMulti(preferredLanguage, map);
+
+  const [structuredCourses, setStructuredCourses] = useState<CurriculumCourse[]>([]);
+  const [courseProgress, setCourseProgress] = useState<StudentCurriculumProgressBundle>(
+    emptyStudentProgressBundle
+  );
+
+  const isAdmin = isCurriculumAdminHandle(piUser?.username);
+  const studentKey = useMemo(() => {
+    if (piUser?.uid) return `pi_${piUser.uid}`;
+    if (googleUser?.uid) return `fb_${googleUser.uid}`;
+    if (authUser?.id) return `sb_${authUser.id}`;
+    return 'guest';
+  }, [authUser?.id, googleUser?.uid, piUser?.uid]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      fetchCoursesCatalog(isAdmin),
+      fetchStudentCurriculumProgress(studentKey),
+    ]).then(([catalog, prog]) => {
+      if (!active) return;
+      setStructuredCourses(catalog.courses);
+      setCourseProgress(prog);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, studentKey]);
+
+  const localizedStructuredCourses = useMemo(
+    () => structuredCourses.map((c) => getLocalizedCurriculumCourse(c, preferredLanguage)),
+    [preferredLanguage, structuredCourses]
+  );
+
+  const enrolledStructuredCourses = useMemo(
+    () =>
+      localizedStructuredCourses.filter(
+        (c) =>
+          Boolean(courseProgress.enrollments[c.id]) ||
+          Object.values(courseProgress.lessonProgress).some((lp) => lp.courseId === c.id)
+      ),
+    [courseProgress.enrollments, courseProgress.lessonProgress, localizedStructuredCourses]
+  );
 
   const enrolledPaths = useMemo(
     () =>
@@ -109,14 +170,14 @@ export function MyLearningPage() {
         </div>
       </section>
 
-      {startedSubSkills.length > 0 && (
+      {(startedSubSkills.length > 0 || enrolledStructuredCourses.length > 0) && (
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-lg font-bold text-[#F3F4F6]">
               {ui.common.continueLearning}
             </h2>
             <span className="font-mono-num text-xs text-[#B6F36A]">
-              {startedSubSkills.length}{' '}
+              {startedSubSkills.length + enrolledStructuredCourses.length}{' '}
               {t({
                 en: 'active tracks',
                 ar: 'مسارات نشطة',
@@ -129,6 +190,130 @@ export function MyLearningPage() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {enrolledStructuredCourses.map((course) => {
+              const info = getContinueLessonForCourse(course, courseProgress);
+              const assetName = getCategoryAssetName(course.categoryId);
+
+              return (
+                <div
+                  key={course.id}
+                  className="sq-card-cyan rounded-2xl p-5 flex flex-col justify-between gap-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <GamificationIconContainer size="md" tone="lime">
+                        <AssetIcon name={assetName} size="md" glow="lime" />
+                      </GamificationIconContainer>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <KitCategoryBadge categoryId={course.categoryId} />
+                          <KitDifficultyBadge difficulty={course.level} />
+                        </div>
+                        <h3 className="font-display text-base font-bold text-[#F3F4F6]">
+                          {course.title}
+                        </h3>
+                        <p className="text-xs text-[#9CA3AF]">
+                          {info.lastCompletedLesson
+                            ? `${t({
+                                en: 'Last completed:',
+                                ar: 'آخر درس مكتمل:',
+                                fr: 'Dernière terminée :',
+                                es: 'Última completada:',
+                                de: 'Zuletzt abgeschlossen:',
+                                tr: 'Son tamamlanan:',
+                              })} ${info.lastCompletedLesson.title}`
+                            : t({
+                                en: 'Ready to begin Module 1',
+                                ar: 'جاهز للبدء بالوحدة الأولى',
+                                fr: 'Prêt pour le module 1',
+                                es: 'Listo para el módulo 1',
+                                de: 'Bereit für Modul 1',
+                                tr: 'Modül 1 için hazır',
+                              })}
+                        </p>
+                      </div>
+                    </div>
+
+                    <KitCircularProgress percent={info.progressPercent} size={44} strokeWidth={4} />
+                  </div>
+
+                  <XpProgressTrack
+                    variant="compact"
+                    percent={info.progressPercent}
+                    currentValueLabel={`${info.completedCount}/${info.totalCount} ${ui.common.lessons}`}
+                    targetValueLabel={
+                      info.nextLesson
+                        ? `${t({
+                            en: 'Next',
+                            ar: 'التالي',
+                            fr: 'Suiv.',
+                            es: 'Sig.',
+                            de: 'Weiter',
+                            tr: 'Sonraki',
+                          })}: ${info.nextLesson.orderIndex}`
+                        : t({
+                            en: 'Done',
+                            ar: 'مكتمل',
+                            fr: 'Terminé',
+                            es: 'Listo',
+                            de: 'Fertig',
+                            tr: 'Tamam',
+                          })
+                    }
+                  />
+
+                  <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/10">
+                    <span className="text-xs text-[#D1D5DB] truncate">
+                      {t({
+                        en: 'Up next:',
+                        ar: 'التالي:',
+                        fr: 'À suivre :',
+                        es: 'Siguiente:',
+                        de: 'Als Nächstes:',
+                        tr: 'Sıradaki:',
+                      })}{' '}
+                      <span className="text-[#F3F4F6] font-medium">
+                        {info.nextLesson
+                          ? info.nextLesson.title
+                          : t({
+                              en: 'Course Complete',
+                              ar: 'اكتملت الدورة',
+                              fr: 'Cours terminé',
+                              es: 'Curso completado',
+                              de: 'Kurs abgeschlossen',
+                              tr: 'Kurs Tamamlandı',
+                            })}
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openCourse(course.id)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium text-[#DDD6FE] hover:text-[#B6F36A] transition-colors"
+                      >
+                        {t({
+                          en: 'Syllabus',
+                          ar: 'الدروس',
+                          fr: 'Programme',
+                          es: 'Temario',
+                          de: 'Lehrplan',
+                          tr: 'Müfredat',
+                        })}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openCourse(course.id, info.nextLesson?.id, true)}
+                        className="sq-btn-primary min-h-[38px] px-4 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                      >
+                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>{ui.common.continueLearning}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
             {startedSubSkills.map((sub) => {
               const info = getContinueLessonForSubSkill(
                 sub.id,
@@ -264,7 +449,7 @@ export function MyLearningPage() {
         </section>
       )}
 
-      {enrolledPaths.length === 0 ? (
+      {enrolledPaths.length === 0 && enrolledStructuredCourses.length === 0 ? (
         <EmptyState
           icon={BookOpen}
           title={t({

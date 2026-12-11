@@ -89,27 +89,98 @@ export function getDefaultSpeedForLanguage(lang: LearningLanguage): 1 | 1.1 | 1.
   return getLanguageMeta(lang).defaultSpeechSpeed;
 }
 
-export type AiVoicePreset = 'Zephyr' | 'Kore' | 'Puck';
+export type AiVoicePreset = 'Charon' | 'Kore' | 'Puck' | 'Fenrir' | 'Zephyr';
 
-export const FLUENT_AI_VOICES: { id: AiVoicePreset; label: string; arLabel: string }[] = [
-  { id: 'Zephyr', label: 'Zephyr (Fluent)', arLabel: 'Zephyr (طليق)' },
-  { id: 'Kore', label: 'Kore (Warm)', arLabel: 'Kore (دافئ)' },
-  { id: 'Puck', label: 'Puck (Crisp)', arLabel: 'Puck (واضح)' },
+export interface FluentAiVoiceMeta {
+  id: AiVoicePreset;
+  labels: Record<LearningLanguage, string>;
+}
+
+export const FLUENT_AI_VOICES: FluentAiVoiceMeta[] = [
+  {
+    id: 'Charon',
+    labels: {
+      en: 'Charon (Warm Mentor)',
+      ar: 'كارون (معلّم دافئ وفصيح)',
+      fr: 'Charon (Mentor chaleureux)',
+      es: 'Charon (Mentor cálido)',
+      de: 'Charon (Warmer Mentor)',
+      tr: 'Charon (Sıcak Eğitmen)',
+    },
+  },
+  {
+    id: 'Kore',
+    labels: {
+      en: 'Kore (Expressive)',
+      ar: 'كوري (صوت تعبيري واضح)',
+      fr: 'Kore (Voix expressive)',
+      es: 'Kore (Voz expresiva)',
+      de: 'Kore (Ausdrucksstark)',
+      tr: 'Kore (Etkileyici Ses)',
+    },
+  },
+  {
+    id: 'Puck',
+    labels: {
+      en: 'Puck (Lively)',
+      ar: 'باك (نبرة حيوية وواضحة)',
+      fr: 'Puck (Dynamique)',
+      es: 'Puck (Dinámico)',
+      de: 'Puck (Lebendig)',
+      tr: 'Puck (Canlı Anlatım)',
+    },
+  },
+  {
+    id: 'Fenrir',
+    labels: {
+      en: 'Fenrir (Deep Focus)',
+      ar: 'فنرير (صوت هادئ وعميق)',
+      fr: 'Fenrir (Posé et profond)',
+      es: 'Fenrir (Voz profunda)',
+      de: 'Fenrir (Ruhig & tief)',
+      tr: 'Fenrir (Derin ve Sakin)',
+    },
+  },
+  {
+    id: 'Zephyr',
+    labels: {
+      en: 'Zephyr (Bright)',
+      ar: 'زفير (نبرة مشرقة وسلسة)',
+      fr: 'Zephyr (Clair et fluide)',
+      es: 'Zephyr (Claro y fluido)',
+      de: 'Zephyr (Klar & fließend)',
+      tr: 'Zephyr (Akıcı ve Net)',
+    },
+  },
 ];
+
+export function getLocalizedAiVoiceLabel(
+  voice: AiVoicePreset,
+  language: LearningLanguage
+): string {
+  const found = FLUENT_AI_VOICES.find((v) => v.id === voice) ?? FLUENT_AI_VOICES[0];
+  return found.labels[language] ?? found.labels.en;
+}
 
 const VOICE_PREF_KEY = 'skillquest.aiVoiceName';
 
 export function getPreferredAiVoice(): AiVoicePreset {
-  if (typeof window === 'undefined') return 'Zephyr';
+  if (typeof window === 'undefined') return 'Charon';
   try {
     const raw = window.localStorage.getItem(VOICE_PREF_KEY);
-    if (raw === 'Zephyr' || raw === 'Kore' || raw === 'Puck') {
+    if (
+      raw === 'Charon' ||
+      raw === 'Kore' ||
+      raw === 'Puck' ||
+      raw === 'Fenrir' ||
+      raw === 'Zephyr'
+    ) {
       return raw;
     }
   } catch {
     // ignore storage read error
   }
-  return 'Zephyr';
+  return 'Charon';
 }
 
 export function setPreferredAiVoice(voice: AiVoicePreset): void {

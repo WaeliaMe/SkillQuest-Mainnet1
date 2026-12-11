@@ -1,4 +1,4 @@
-import { getLanguageMeta } from '../lib/languages';
+import { getLanguageMeta, translateTriOrMulti } from '../lib/languages';
 import type { LearningBoardData, LearningLanguage } from '../types/skillquest';
 import { unlockAudioEngine, type VoiceSpeed } from './voiceAudioEngine';
 
@@ -153,11 +153,19 @@ export function resolveWordIndexByProgress(
   return words[words.length - 1].index;
 }
 
-export function prepareSpeechSentences(markdown: string): string[] {
-  const withoutCodeBlocks = markdown.replace(
-    /```[\s\S]*?```/g,
-    ' Refer to the code example displayed on screen. '
-  );
+export function prepareSpeechSentences(
+  markdown: string,
+  language: LearningLanguage = 'en'
+): string[] {
+  const codeBlockNotice = translateTriOrMulti(language, {
+    en: ' Refer to the code example displayed on screen. ',
+    ar: ' لاحظ المثال البرمجي المعروض على الشاشة. ',
+    fr: ' Référez-vous à l’exemple de code affiché à l’écran. ',
+    es: ' Consulta el ejemplo de código mostrado en pantalla. ',
+    de: ' Sieh dir das auf dem Bildschirm angezeigte Codebeispiel an. ',
+    tr: ' Ekranda gösterilen kod örneğine göz atın. ',
+  });
+  const withoutCodeBlocks = markdown.replace(/```[\s\S]*?```/g, codeBlockNotice);
 
   const cleaned = withoutCodeBlocks
     .replace(/^#{1,4}\s+/gm, '')
@@ -314,7 +322,10 @@ export interface VisualStepDescriptor {
   detail?: string;
 }
 
-export function getBoardVisualSteps(board: LearningBoardData): VisualStepDescriptor[] {
+export function getBoardVisualSteps(
+  board: LearningBoardData,
+  language: LearningLanguage = 'en'
+): VisualStepDescriptor[] {
   if (board.diagramNodes && board.diagramNodes.length > 0) {
     return board.diagramNodes.map((n) => ({ label: n.label, detail: n.role }));
   }
@@ -351,7 +362,18 @@ export function getBoardVisualSteps(board: LearningBoardData): VisualStepDescrip
     return board.comparison.rows.map((r) => ({ label: r[0] ?? '', detail: r[1] }));
   }
   if (board.keyTakeaways && board.keyTakeaways.length > 0) {
-    return board.keyTakeaways.map((k, idx) => ({ label: `Takeaway ${idx + 1}`, detail: k }));
+    const takeawayLabel = translateTriOrMulti(language, {
+      en: 'Takeaway',
+      ar: 'الخلاصة',
+      fr: 'Point clé',
+      es: 'Idea clave',
+      de: 'Merksatz',
+      tr: 'Özet',
+    });
+    return board.keyTakeaways.map((k, idx) => ({
+      label: `${takeawayLabel} ${idx + 1}`,
+      detail: k,
+    }));
   }
   return [];
 }

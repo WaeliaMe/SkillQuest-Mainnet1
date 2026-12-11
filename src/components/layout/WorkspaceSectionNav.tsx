@@ -1,11 +1,15 @@
 import React from 'react';
-import { Award, Briefcase, Compass, Crown, GraduationCap, Radar, Sparkles, User } from '@/src/components/ui/lucideIcons';
+import { Award, Briefcase, Compass, Crown, GraduationCap, Radar, ShieldCheck, Sparkles, User } from '@/src/components/ui/lucideIcons';
 import { useSkillQuest } from '../../context/SkillQuestContext';
 import { getUiCopy } from '../../lib/i18n';
+import { usePiUser } from '../../pi/PiAuth';
+import { isCurriculumAdminHandle } from '../../services/curriculumService';
 import type { ViewRoute } from '../../types/skillquest';
 
 export function WorkspaceSectionNav({ group }: { group: 'learn' | 'progress' }) {
   const { currentView, navigate, preferredLanguage } = useSkillQuest();
+  const { user: piUser } = usePiUser();
+  const isAdmin = isCurriculumAdminHandle(piUser?.username);
   const copy = getUiCopy(preferredLanguage);
 
   const items: {
@@ -19,6 +23,9 @@ export function WorkspaceSectionNav({ group }: { group: 'learn' | 'progress' }) 
           { id: 'my-learning', label: copy.nav.myLearning, Icon: GraduationCap },
           { id: 'skill-map', label: copy.nav.skillMap, Icon: Radar },
           { id: 'assessment', label: copy.nav.assessment, Icon: Sparkles },
+          ...(isAdmin
+            ? [{ id: 'admin-curriculum' as ViewRoute, label: copy.views['admin-curriculum'], Icon: ShieldCheck }]
+            : []),
         ]
       : [
           { id: 'portfolio', label: copy.nav.portfolio, Icon: Briefcase },

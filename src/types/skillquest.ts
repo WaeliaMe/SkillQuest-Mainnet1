@@ -3,6 +3,7 @@ export type ViewRoute =
   | 'dashboard'
   | 'skill-map'
   | 'explore'
+  | 'course-detail'
   | 'sub-skill'
   | 'my-learning'
   | 'assessment'
@@ -14,6 +15,7 @@ export type ViewRoute =
   | 'profile'
   | 'wallet'
   | 'ai-studio'
+  | 'admin-curriculum'
   | 'privacy'
   | 'terms';
 
@@ -593,3 +595,215 @@ export interface DataRepository {
   loadProfile: (accountKey?: string) => LearnerProfile;
   saveProfile: (profile: LearnerProfile, accountKey?: string) => void;
 }
+
+// ============================================================================
+// STRUCTURED CURRICULUM & LEARNING MANAGEMENT SYSTEM (LMS) TYPES
+// ============================================================================
+
+export type CurriculumCourseStatus = 'draft' | 'published';
+
+export type CurriculumResourceType =
+  | 'official_docs'
+  | 'syllabus_reference'
+  | 'article'
+  | 'video'
+  | 'tool';
+
+export interface CurriculumCodeExample {
+  id: string;
+  title: string;
+  language: string;
+  code: string;
+  explanation: string;
+}
+
+export interface CurriculumExercise {
+  id: string;
+  title: string;
+  prompt: string;
+  starterCode: string;
+  expectedBehavior: string;
+  hints: string[];
+  rubric: string[];
+}
+
+export interface CurriculumQuizQuestion {
+  id: string;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface CurriculumQuiz {
+  id: string;
+  title: string;
+  passingScore: number;
+  questions: CurriculumQuizQuestion[];
+}
+
+export interface CurriculumLesson {
+  id: string;
+  moduleId: string;
+  orderIndex: number;
+  title: string;
+  estimatedMinutes: number;
+  xpReward: number;
+  prerequisiteLessonId: string | null;
+  learningObjectives: string[];
+  contentMarkdown: string;
+  codeExamples: CurriculumCodeExample[];
+  exercise: CurriculumExercise;
+  quiz: CurriculumQuiz;
+}
+
+export interface CurriculumProject {
+  id: string;
+  title: string;
+  isCapstone: boolean;
+  xpReward: number;
+  description: string;
+  deliverables: string[];
+  starterFiles: Record<string, string>;
+  rubric: string[];
+}
+
+export interface CurriculumModule {
+  id: string;
+  courseId: string;
+  weekNumber: number;
+  orderIndex: number;
+  title: string;
+  summary: string;
+  learningObjectives: string[];
+  lessons: CurriculumLesson[];
+  project?: CurriculumProject | null;
+}
+
+export interface CurriculumLearningResource {
+  id: string;
+  title: string;
+  url: string;
+  resourceType: CurriculumResourceType;
+  licenseName: string;
+  attribution: string;
+}
+
+export interface CurriculumCourse {
+  id: string;
+  slug: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  categoryId: SkillCategoryId;
+  level: DifficultyLevel;
+  durationWeeks: number;
+  estimatedHours: number;
+  status: CurriculumCourseStatus;
+  currentVersion: string;
+  authorHandle: string;
+  isFreePreviewCourse?: boolean;
+  officialReferenceUrl?: string;
+  attributionNotice?: string;
+  certificateTitle?: string;
+  modules: CurriculumModule[];
+  finalAssessmentQuiz?: CurriculumQuiz | null;
+  resources: CurriculumLearningResource[];
+  createdAt: string;
+  updatedAt: string;
+  publishedAt?: string | null;
+}
+
+export interface CurriculumVersionSnapshot {
+  id: string;
+  courseId: string;
+  versionTag: string;
+  changelog: string;
+  publishedBy: string;
+  snapshotJson?: CurriculumCourse;
+  createdAt: string;
+}
+
+export interface StudentCourseEnrollment {
+  courseId: string;
+  enrolledAt: string;
+  lastAccessedLessonId: string | null;
+  completedAt: string | null;
+  progressPercent: number;
+}
+
+export interface StudentLessonProgress {
+  lessonId: string;
+  courseId: string;
+  status: 'not_started' | 'in_progress' | 'completed';
+  exerciseSubmittedCode?: string;
+  exerciseFeedback?: string;
+  exerciseScore?: number;
+  quizBestScore?: number;
+  completedAt?: string | null;
+}
+
+export interface StudentQuizAttempt {
+  id: string;
+  courseId: string;
+  quizId: string;
+  lessonId: string | null;
+  scorePercent: number;
+  passed: boolean;
+  answers: number[];
+  createdAt: string;
+}
+
+export interface StudentProjectSubmission {
+  id: string;
+  courseId: string;
+  projectId: string;
+  projectTitle: string;
+  isCapstone: boolean;
+  submissionCode: string;
+  reflection: string;
+  scorePercent: number;
+  passed: boolean;
+  aiFeedback: string;
+  strengths: string[];
+  improvements: string[];
+  status: 'submitted' | 'reviewed';
+  submittedAt: string;
+}
+
+export interface StudentCurriculumProgressBundle {
+  enrollments: Record<string, StudentCourseEnrollment>;
+  lessonProgress: Record<string, StudentLessonProgress>;
+  quizAttempts: StudentQuizAttempt[];
+  projectSubmissions: Record<string, StudentProjectSubmission>;
+}
+
+export type CurriculumAiCoachAction =
+  | 'simplify'
+  | 'answer'
+  | 'hint'
+  | 'diagnose_code'
+  | 'extra_practice'
+  | 'evaluate_project';
+
+export interface CurriculumPracticeQuestion {
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  hint: string;
+}
+
+export interface CurriculumAiCoachResponse {
+  reply: string;
+  hint?: string;
+  diagnostics?: string[];
+  scorePercent?: number;
+  passed?: boolean;
+  strengths?: string[];
+  improvements?: string[];
+  practiceQuestion?: CurriculumPracticeQuestion;
+  suggestedFollowUps: string[];
+  model: string;
+}
+

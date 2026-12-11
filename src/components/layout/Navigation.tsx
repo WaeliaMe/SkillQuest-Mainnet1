@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   Menu,
   Radar,
+  ShieldCheck,
   Sparkles,
   Target,
   Trophy,
@@ -30,6 +31,7 @@ import {
 import { getUiCopy } from '../../lib/i18n';
 import { translateTriOrMulti } from '../../lib/languages';
 import { usePiUser } from '../../pi/PiAuth';
+import { isCurriculumAdminHandle } from '../../services/curriculumService';
 import { ViewRoute } from '../../types/skillquest';
 import { LevelEmblem } from '../gamification/LevelEmblem';
 import { LanguageSelector } from '../ui/LanguageSelector';
@@ -140,6 +142,7 @@ const LEARN_VIEWS = new Set<ViewRoute>([
   'my-learning',
   'skill-map',
   'sub-skill',
+  'course-detail',
   'assessment',
 ]);
 
@@ -164,7 +167,7 @@ function getPrimaryNavItems(copy: ReturnType<typeof getUiCopy>): PrimaryNavItem[
       id: 'explore',
       label: copy.nav.learn,
       icon: LayoutGrid,
-      matchViews: ['explore', 'my-learning', 'skill-map', 'sub-skill', 'assessment'],
+      matchViews: ['explore', 'my-learning', 'skill-map', 'sub-skill', 'course-detail', 'assessment'],
     },
     { id: 'ai-studio', label: copy.nav.aiStudio, icon: Sparkles, matchViews: ['ai-studio'] },
     { id: 'quests', label: copy.nav.quests, icon: Target, matchViews: ['quests', 'quest-detail'] },
@@ -251,6 +254,7 @@ export function WorkspaceSidebar() {
   const { isAuthenticated } = useAuth();
   const { user: piUser } = usePiUser();
   const isSignedIn = isAuthenticated || Boolean(piUser);
+  const isCurriculumAdmin = isCurriculumAdminHandle(piUser?.username);
   const copy = getUiCopy(preferredLanguage);
   const primaryItems = getPrimaryNavItems(copy);
   const secondaryTools = getSecondaryTools(copy);
@@ -353,6 +357,21 @@ export function WorkspaceSidebar() {
               </div>
             );
           })}
+
+          {isCurriculumAdmin && (
+            <button
+              type="button"
+              onClick={() => navigate('admin-curriculum')}
+              className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl flex items-center gap-3 text-xs font-semibold transition-all whitespace-nowrap border ${
+                currentView === 'admin-curriculum'
+                  ? 'border-[#B6F36A]/60 bg-[#B6F36A]/15 text-[#B6F36A]'
+                  : 'border-[#8B5CF6]/35 bg-[#8B5CF6]/10 text-[#DDD6FE] hover:border-[#B6F36A]/45'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 text-[#B6F36A] shrink-0" strokeWidth={1.85} />
+              <span>{copy.views['admin-curriculum']}</span>
+            </button>
+          )}
         </nav>
       </div>
 
@@ -737,6 +756,25 @@ export function WorkspaceTopBar() {
                 </div>
               );
             })}
+            {isCurriculumAdminHandle(piUser?.username) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsOpen(false);
+                  navigate('admin-curriculum');
+                }}
+                className={`w-full min-h-[38px] px-2.5 py-2 rounded-xl border flex items-center gap-2.5 text-xs font-semibold transition-colors ${
+                  currentView === 'admin-curriculum'
+                    ? 'border-[#B6F36A]/55 bg-[#B6F36A]/15 text-[#B6F36A]'
+                    : 'border-[#8B5CF6]/35 bg-[#8B5CF6]/12 text-[#DDD6FE] hover:border-[#B6F36A]/45'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4 text-[#B6F36A] shrink-0" />
+                <span className="flex-1 text-start truncate">
+                  {copy.views['admin-curriculum']} (@waeliame)
+                </span>
+              </button>
+            )}
           </div>
         )}
 
@@ -807,7 +845,7 @@ export function MobileBottomNav() {
       id: 'explore',
       label: copy.nav.learn,
       icon: LayoutGrid,
-      matchViews: ['explore', 'my-learning', 'skill-map', 'sub-skill', 'assessment'],
+      matchViews: ['explore', 'my-learning', 'skill-map', 'sub-skill', 'course-detail', 'assessment'],
     },
   ];
 

@@ -41,24 +41,25 @@ export function SyncedSubtitleBar({
 
   return (
     <div dir={dir} className="space-y-2.5">
-      {/* Primary Active-Sentence Subtitle Pill */}
-      <div className="rounded-2xl border border-[#8B5CF6]/35 bg-[#0A0F24]/95 px-4 py-3 shadow-[0_12px_28px_-14px_rgba(139,92,246,0.5)]">
+      {/* Primary Active-Sentence Subtitle Panel */}
+      <div className="rounded-2xl border border-[#8B5CF6]/45 bg-[#0A0F24]/98 px-4 py-3 shadow-[0_14px_32px_-16px_rgba(139,92,246,0.55)]">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex-1 min-w-0 space-y-1">
+          <div className="flex-1 min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono-num text-[#9CA3AF]">
               <span className="text-[#C4B5FD] font-semibold">
                 {copy.classroom.liveCaptions}
               </span>
               <span aria-hidden="true">·</span>
-              <span>
+              <span className="tabular-nums">
                 {currentSentence.index + 1} / {sentenceSpans.length}
               </span>
             </div>
 
             <p
               aria-live="polite"
-              className={`text-sm sm:text-[15px] leading-relaxed text-[#E5E7EB] text-start ${
-                isAr ? 'leading-7' : ''
+              dir="auto"
+              className={`text-[15px] sm:text-base leading-relaxed text-[#F3F4F6] text-start font-medium ${
+                isAr ? 'leading-8' : ''
               }`}
             >
               {currentSentence.words.map((w, idx) => {
@@ -99,7 +100,7 @@ export function SyncedSubtitleBar({
               }`}
             >
               <Captions className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>CC</span>
+              <span>{copy.classroom.fullNotes}</span>
               {fullScriptOpen ? (
                 <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
               ) : (
@@ -112,7 +113,7 @@ export function SyncedSubtitleBar({
 
       {/* Expandable Full Script & Code Snippets Drawer */}
       {fullScriptOpen && (
-        <div className="rounded-2xl border border-white/10 bg-[#080C1B]/95 p-4 max-h-[260px] overflow-y-auto space-y-3">
+        <div className="rounded-2xl border border-white/12 bg-[#080C1B]/98 p-4 max-h-[240px] overflow-y-auto space-y-3">
           <MentorRichContent
             content={markdown}
             enableWordSync={true}

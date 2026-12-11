@@ -874,7 +874,7 @@ export function VideoSceneStage({
                 onClick={() => onInspectElement(st.badge, st.text)}
                 className={`flex-1 min-w-0 rounded-2xl border px-3.5 py-2.5 text-start backdrop-blur-md shadow-lg cursor-pointer ${ACCENT_BORDER[st.accent]}`}
               >
-                <span className="inline-block px-2 py-0.5 rounded-full bg-black/35 border border-white/15 text-[10px] font-extrabold mb-1">
+                <span className="inline-block px-2 py-0.5 rounded-md bg-black/45 border border-white/15 text-[10px] font-extrabold mb-1">
                   {st.badge}
                 </span>
                 <p className="text-xs sm:text-sm font-semibold text-white leading-relaxed break-words">
@@ -905,9 +905,9 @@ export function VideoSceneStage({
               <React.Fragment key={bi}>
                 <div
                   onClick={() => onInspectElement(blk.label, blk.sublabel)}
-                  className="flex-1 min-w-0 rounded-2xl border border-[#8B5CF6]/45 bg-[#0B1330]/86 backdrop-blur-md px-3.5 py-2.5 text-center space-y-1 shadow-lg cursor-pointer hover:border-[#38BDF8]/65 transition-colors"
+                  className="flex-1 min-w-0 rounded-2xl border border-[#8B5CF6]/45 bg-[#0B1330]/90 backdrop-blur-md px-3.5 py-2.5 text-center space-y-1 shadow-lg cursor-pointer hover:border-[#38BDF8]/65 transition-colors"
                 >
-                  <span className="inline-block px-2 py-0.5 rounded-full bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[10px] font-extrabold text-[#7DD3FC]">
+                  <span className="inline-block px-2 py-0.5 rounded-md bg-[#38BDF8]/15 border border-[#38BDF8]/35 text-[10px] font-extrabold text-[#7DD3FC]">
                     {blk.badge}
                   </span>
                   <p className="text-xs sm:text-sm font-bold text-white break-words">{blk.label}</p>
@@ -982,55 +982,71 @@ export function VideoSceneStage({
             />
           )}
 
-          {/* Balanced radial scrim keeping visual artwork crisp while ensuring AAA Arabic/RTL legibility */}
+          {/* Balanced radial scrim keeping visual artwork crisp while ensuring AAA RTL/LTR legibility */}
           <div
             aria-hidden="true"
-            className="absolute inset-0 z-[1] bg-[radial-gradient(ellipse_at_center,rgba(7,12,30,0.52)_0%,rgba(6,10,24,0.78)_100%)]"
+            className="absolute inset-0 z-[1] bg-[radial-gradient(ellipse_at_center,rgba(6,11,28,0.62)_0%,rgba(5,9,22,0.88)_100%)]"
           />
 
           {/* Centered Native RTL/LTR Graphical Explanation + Example Stage */}
           <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-11 sm:px-16 py-4 sm:py-5 overflow-y-auto">
-            {/* Top Centered Session + Keyword Indicator */}
+            {/* Top Centered Session + Topic Strip (Zero-pill editorial header) */}
             <div className="w-full flex flex-wrap items-center justify-center gap-2 shrink-0">
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[#38BDF8]/50 bg-[#0A1738]/85 backdrop-blur-md text-[11px] sm:text-xs font-bold text-[#7DD3FC] tabular-nums">
-                {translateTriOrMulti(language, {
-                  en: `Session ${safeIdx + 1} / ${scenes.length}`,
-                  ar: `الجلسة ${safeIdx + 1} من ${scenes.length}`,
-                  fr: `Session ${safeIdx + 1} / ${scenes.length}`,
-                  es: `Sesión ${safeIdx + 1} / ${scenes.length}`,
-                  de: `Einheit ${safeIdx + 1} / ${scenes.length}`,
-                  tr: `Oturum ${safeIdx + 1} / ${scenes.length}`,
-                })}
-              </span>
-
-              {activeScene.keyword && (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full border border-[#8B5CF6]/50 bg-[#14143D]/85 backdrop-blur-md text-[11px] sm:text-xs font-bold text-[#DDD6FE]">
-                  <Sparkles className="w-3 h-3 text-[#B6F36A] shrink-0" aria-hidden="true" />
-                  <span>{activeScene.keyword}</span>
+              <div className="inline-flex flex-wrap items-center justify-center gap-2.5 rounded-lg border border-white/15 bg-[#070E24]/90 backdrop-blur-md px-3.5 py-1.5 shadow-md">
+                <span className="font-mono-num text-[11px] sm:text-xs font-bold text-[#7DD3FC] tabular-nums">
+                  {translateTriOrMulti(language, {
+                    en: `Session ${safeIdx + 1} / ${scenes.length}`,
+                    ar: `الجلسة ${safeIdx + 1} من ${scenes.length}`,
+                    fr: `Session ${safeIdx + 1} / ${scenes.length}`,
+                    es: `Sesión ${safeIdx + 1} / ${scenes.length}`,
+                    de: `Einheit ${safeIdx + 1} / ${scenes.length}`,
+                    tr: `Oturum ${safeIdx + 1} / ${scenes.length}`,
+                  })}
                 </span>
-              )}
 
-              {isLoadingArtwork && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-white/10 bg-[#0A1026]/80 text-[10px] text-[#9CA3AF]">
-                  <Loader2 className="w-3 h-3 animate-spin text-[#38BDF8]" aria-hidden="true" />
-                </span>
-              )}
+                {activeScene.keyword && (
+                  <>
+                    <span className="h-3.5 w-px bg-white/20" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold text-[#E5E7EB]">
+                      <Sparkles className="w-3 h-3 text-[#B6F36A] shrink-0" aria-hidden="true" />
+                      <span>{activeScene.keyword}</span>
+                    </span>
+                  </>
+                )}
 
-              {isUnavailable && (
-                <button
-                  type="button"
-                  onClick={() => void requestSlideForScene(activeScene, safeIdx, true)}
-                  aria-label="Refresh visual"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-[#B6F36A]/45 bg-[#B6F36A]/15 text-[10px] font-bold text-[#B6F36A] hover:bg-[#B6F36A]/25"
-                >
-                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                </button>
-              )}
+                {isLoadingArtwork && (
+                  <>
+                    <span className="h-3.5 w-px bg-white/20" aria-hidden="true" />
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#38BDF8]" aria-hidden="true" />
+                  </>
+                )}
+
+                {isUnavailable && (
+                  <>
+                    <span className="h-3.5 w-px bg-white/20" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() => void requestSlideForScene(activeScene, safeIdx, true)}
+                      aria-label={translateTriOrMulti(language, {
+                        en: 'Refresh visual',
+                        ar: 'تحديث الصورة التوضيحية',
+                        fr: 'Actualiser le visuel',
+                        es: 'Actualizar imagen',
+                        de: 'Grafik neu laden',
+                        tr: 'Görseli yenile',
+                      })}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[#B6F36A]/45 bg-[#B6F36A]/15 text-[10px] font-bold text-[#B6F36A] hover:bg-[#B6F36A]/25"
+                    >
+                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Dead-Center Headline + Graphical Visual Explanation + Worked Example */}
-            <div className="my-auto py-2.5 w-full max-w-4xl mx-auto flex flex-col items-center justify-center gap-3">
-              <h2 className="font-display text-base sm:text-xl lg:text-2xl font-extrabold text-white leading-snug tracking-tight drop-shadow-[0_2px_12px_rgba(0,0,0,0.9)] break-words max-w-2xl">
+            <div className="my-auto py-3 w-full max-w-4xl mx-auto flex flex-col items-center justify-center gap-3.5">
+              <h2 className="font-display text-lg sm:text-2xl lg:text-[28px] font-extrabold text-white leading-tight tracking-tight drop-shadow-[0_2px_14px_rgba(0,0,0,0.95)] break-words max-w-3xl">
                 {activeScene.title}
               </h2>
 
@@ -1039,7 +1055,7 @@ export function VideoSceneStage({
 
             {/* Bottom Centered Takeaway Strip */}
             <div className="w-full max-w-2xl mx-auto shrink-0">
-              <div className="rounded-2xl border border-[#B6F36A]/45 bg-[#0B1E24]/88 backdrop-blur-md px-4 sm:px-6 py-2 text-center text-xs sm:text-sm font-semibold text-[#E2F9BE] leading-relaxed shadow-[0_8px_28px_-12px_rgba(182,243,106,0.45)] break-words">
+              <div className="rounded-xl border border-[#B6F36A]/55 bg-[#081A20]/94 backdrop-blur-md px-4 sm:px-6 py-2.5 text-center text-xs sm:text-[15px] font-semibold text-[#ECFCCB] leading-relaxed shadow-[0_10px_30px_-12px_rgba(182,243,106,0.45)] break-words">
                 {activeScene.takeaway || activeScene.narration}
               </div>
             </div>

@@ -320,6 +320,10 @@ export function AiLearningStudioPage() {
     openSubSkillLesson,
     navigate,
     canAccessLiveVoice,
+    canAccessFullAi,
+    freeAiTurnsRemaining,
+    consumeFreeAiTurn,
+    effectiveSubscriptionTier,
     isLessonAccessible,
     showToast,
     applyTutorMemoryUpdate,
@@ -328,6 +332,8 @@ export function AiLearningStudioPage() {
     addLearningGoal,
     removeLearningGoal,
   } = useSkillQuest();
+
+  const isStudioAiLocked = !canAccessFullAi && freeAiTurnsRemaining <= 0;
 
   const ui = getUiCopy(preferredLanguage);
   const t = <T,>(map: { en: T; ar: T; fr: T; es: T; de: T; tr: T }) =>
@@ -463,6 +469,30 @@ export function AiLearningStudioPage() {
     const trimmed = promptText.trim();
     if (!trimmed || isLoading) return;
 
+    if (isStudioAiLocked) {
+      showToast(
+        t({
+          en: 'AI Studio Subscription Required',
+          ar: 'الاشتراك مطلوب لاستوديو الذكاء الاصطناعي',
+          fr: 'Abonnement requis pour Studio IA',
+          es: 'Suscripción requerida para Estudio IA',
+          de: 'Abo für KI-Studio erforderlich',
+          tr: 'YZ Stüdyosu için Abonelik Gerekli',
+        }),
+        t({
+          en: 'Subscribe starting at 0.0569 π to unlock unlimited AI Study Organization and Mentoring.',
+          ar: 'اشترك بدءاً من 0.0569 π لفتح الاستوديو الذكي وتنظيم الدروس بلا حدود.',
+          fr: 'Abonnez-vous dès 0.0569 π pour le Studio IA illimité.',
+          es: 'Suscríbete desde 0.0569 π para Estudio IA ilimitado.',
+          de: 'Abonniere ab 0.0569 π für unbegrenztes KI-Lernen.',
+          tr: 'Sınırsız YZ eğitimi için 0.0569 π ile abone ol.',
+        }),
+        'info'
+      );
+      navigate('wallet');
+      return;
+    }
+
     const chosenMode = modeOverride ?? activeMode;
     setActiveMode(chosenMode);
     setErrorBanner(null);
@@ -504,6 +534,10 @@ export function AiLearningStudioPage() {
           learningMemory,
           history: historySlice,
         });
+
+        if (!canAccessFullAi) {
+          consumeFreeAiTurn();
+        }
 
         setCycleStage(response.cycleStage);
         if (response.shouldShowVisual !== false) {
@@ -550,8 +584,12 @@ export function AiLearningStudioPage() {
           message: trimmed,
           language: preferredLanguage,
           history: historySlice,
-          contextSummary: `${subSkill.name} · ${activeModule.title} · ${activeLesson.title}`,
+          contextSummary: `${subSkill.name} · ${activeModule.title} · ${activeLesson.title} | Tier: ${effectiveSubscriptionTier} | Goals: ${learningMemory.learningGoals.join('; ')}`,
         });
+
+        if (!canAccessFullAi) {
+          consumeFreeAiTurn();
+        }
 
         const assistantMsg: MentorChatMessage = {
           id: `a-${Date.now()}`,
@@ -566,7 +604,20 @@ export function AiLearningStudioPage() {
       }
     } catch (err: unknown) {
       if (err instanceof TutorApiError) {
-        setErrorBanner(err.message);
+        if (err.code === 'AI_UNAVAILABLE') {
+          setErrorBanner(
+            t({
+              en: 'Live Gemini AI requires GEMINI_API_KEY in Settings > Secrets. Add your key and retry.',
+              ar: 'لتشغيل المعلم الذكي الحي، أضف مفتاح GEMINI_API_KEY في الإعدادات (Settings > Secrets) ثم أعد المحاولة.',
+              fr: 'L’IA en direct nécessite GEMINI_API_KEY dans Paramètres > Secrets.',
+              es: 'La IA en vivo requiere GEMINI_API_KEY en Configuración > Secretos.',
+              de: 'Live-KI erfordert GEMINI_API_KEY unter Settings > Secrets.',
+              tr: 'Canlı YZ için Ayarlar > Gizli Anahtarlar bölümüne GEMINI_API_KEY ekleyin.',
+            })
+          );
+        } else {
+          setErrorBanner(err.message);
+        }
       } else {
         setErrorBanner(
           t({
@@ -628,6 +679,38 @@ export function AiLearningStudioPage() {
               <span className="font-mono-num text-[11px] font-semibold px-2.5 py-0.5 rounded-md border border-[#38BDF8]/40 bg-[#0A1D36]/85 text-[#BAE6FD]">
                 {mentorCoachBadge}
               </span>
+              {canAccessFullAi ? (
+                <span className="font-mono-num text-[11px] font-bold px-2.5 py-0.5 rounded-md border border-[#B6F36A]/45 bg-[#B6F36A]/10 text-[#B6F36A] uppercase">
+                  {effectiveSubscriptionTier} AI
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigate('wallet')}
+                  className="font-mono-num text-[11px] font-semibold px-2.5 py-0.5 rounded-md border border-amber-400/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 inline-flex items-center gap-1"
+                >
+                  <Crown className="w-3 h-3" aria-hidden="true" />
+                  <span>
+                    {freeAiTurnsRemaining > 0
+                      ? t({
+                          en: `Preview: ${freeAiTurnsRemaining} left`,
+                          ar: `معاينة مجانية: متبقي ${freeAiTurnsRemaining}`,
+                          fr: `Aperçu : ${freeAiTurnsRemaining} restants`,
+                          es: `Prueba: ${freeAiTurnsRemaining} libres`,
+                          de: `Vorschau: ${freeAiTurnsRemaining} frei`,
+                          tr: `Önizleme: ${freeAiTurnsRemaining} hak`,
+                        })
+                      : t({
+                          en: 'Unlock Unlimited AI · 0.0569 π',
+                          ar: 'فتح الذكاء الاصطناعي بلا حدود · 0.0569 π',
+                          fr: 'Débloquer IA illimitée · 0.0569 π',
+                          es: 'Desbloquear IA ilimitada · 0.0569 π',
+                          de: 'Unbegrenzte KI freischalten · 0.0569 π',
+                          tr: 'Sınırsız YZ Aç · 0.0569 π',
+                        })}
+                  </span>
+                </button>
+              )}
               {statusInfo && !statusInfo.available && (
                 <span className="font-mono-num text-[11px] px-2.5 py-0.5 rounded-md border border-amber-400/45 bg-amber-500/15 text-amber-200">
                   {t({
@@ -1194,6 +1277,52 @@ export function AiLearningStudioPage() {
                       </p>
                       <p className="leading-relaxed text-amber-100/90">{errorBanner}</p>
                     </div>
+                  </div>
+                )}
+                {isStudioAiLocked && (
+                  <div className="rounded-2xl border border-amber-400/50 bg-[#181334] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-start gap-2.5">
+                      <Lock className="w-4 h-4 text-[#FBBF24] shrink-0 mt-0.5" aria-hidden="true" />
+                      <div className="space-y-1 text-xs">
+                        <p className="font-bold text-[#FDE68A]">
+                          {t({
+                            en: 'Subscribe to Unlock Unlimited AI Studio & Lesson Organizer',
+                            ar: 'اشترك لفتح استوديو الذكاء الاصطناعي ومنظّم الدروس بلا حدود',
+                            fr: 'Abonnez-vous pour Studio IA illimité',
+                            es: 'Suscríbete para Estudio IA ilimitado',
+                            de: 'Abonniere für unbegrenztes KI-Studio',
+                            tr: 'Sınırsız YZ Stüdyosu için Abone Ol',
+                          })}
+                        </p>
+                        <p className="text-[#CBD5E1]">
+                          {t({
+                            en: 'Plans start at 0.0569 π/month with Pi Network and unlock personalized roadmaps, coaching memory, and all lessons.',
+                            ar: 'تبدأ الباقات من 0.0569 π شهرياً عبر Pi وتفتح الخرائط التعليمية والذاكرة الذكية وجميع الدروس.',
+                            fr: 'Forfaits dès 0.0569 π/mois via Pi Network.',
+                            es: 'Planes desde 0.0569 π/mes con Pi Network.',
+                            de: 'Pläne ab 0.0569 π/Monat mit Pi Network.',
+                            tr: 'Pi Network ile ayda 0.0569 π’den başlayan paketler.',
+                          })}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigate('wallet')}
+                      className="min-h-[38px] px-4 rounded-xl bg-gradient-to-r from-[#FBBF24] to-[#F59E0B] text-[#070B18] text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <Crown className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {t({
+                          en: 'Upgrade via Pi',
+                          ar: 'ترقية عبر Pi',
+                          fr: 'Passer à Pi',
+                          es: 'Mejorar con Pi',
+                          de: 'Mit Pi upgraden',
+                          tr: 'Pi ile Yükselt',
+                        })}
+                      </span>
+                    </button>
                   </div>
                 )}
               </div>

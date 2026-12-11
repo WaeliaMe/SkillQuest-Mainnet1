@@ -38,17 +38,21 @@ function getLiveAiClient(): GoogleGenAI | null {
 }
 
 function buildLiveTutorInstruction(language?: string, contextSummary?: string): string {
+  const code = String(language || 'en').toLowerCase();
   const langMap: Record<string, string> = {
-    ar: 'Arabic (العربية)',
-    fr: 'French',
-    es: 'Spanish',
-    de: 'German',
-    tr: 'Turkish',
+    ar: 'Modern Standard Arabic (العربية الفصحى السلسة)',
+    fr: 'French (Français naturel)',
+    es: 'Spanish (Español natural)',
+    de: 'German (Natürliches Deutsch)',
+    tr: 'Turkish (Akıcı Türkçe)',
     en: 'English',
   };
-  const targetLang = langMap[String(language || 'en').toLowerCase()] || 'English';
+  const targetLang = langMap[code] || 'English';
   return [
-    `You are SkillQuest's Live Voice Career Tutor. Speak naturally, concisely, and encouragingly in ${targetLang}.`,
+    `You are SkillQuest's Live Voice Career Tutor. Speak with warm, natural human fluency and clear intonation exclusively in ${targetLang}.`,
+    code !== 'en'
+      ? `STRICT LANGUAGE SEPARATION RULE: Speak 100% in ${targetLang}. Never drift mid-sentence into English prose or English filler phrases. When naming an essential code keyword or technical mode, pronounce ONLY that brief identifier clearly and immediately explain its meaning educationally in ${targetLang}.`
+      : 'Speak warmly and clearly like a supportive human mentor.',
     'Keep spoken turns crisp (1-3 focused sentences), pause cleanly for the learner to reply, and ask check-in questions or practical micro-exercises.',
     contextSummary ? `Active learning context: ${contextSummary.slice(0, 800)}` : '',
   ]
@@ -108,7 +112,7 @@ function attachLiveVoiceWebSocket(server: http.Server): void {
       if (raw === 'Zephyr' || raw === 'Kore' || raw === 'Puck' || raw === 'Fenrir' || raw === 'Charon') {
         return raw;
       }
-      return 'Zephyr';
+      return 'Charon';
     };
 
     const startLiveSession = (language?: string, context?: string, voiceName?: string) => {

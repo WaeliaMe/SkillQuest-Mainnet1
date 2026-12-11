@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -24,6 +24,7 @@ import {
 } from '../components/ui/AssetKitPrimitives';
 import { EmptyState } from '../components/ui/EmptyState';
 import { SectionBackdrop } from '../components/ui/SectionBackdrop';
+import { useAuth } from '../context/AuthContext';
 import { useSkillQuest } from '../context/SkillQuestContext';
 import {
   getLocalizedLearningPath,
@@ -31,6 +32,7 @@ import {
   LEARNING_PATHS,
   QUESTS,
 } from '../data/catalog';
+import { getLocalizedCurriculumCourse } from '../data/pythonCourseTranslations';
 import {
   getContinueLessonForSubSkill,
   getLocalizedCategories,
@@ -40,7 +42,20 @@ import {
 } from '../data/taxonomy';
 import { getUiCopy, translateDifficulty } from '../lib/i18n';
 import { translateTriOrMulti } from '../lib/languages';
-import { DifficultyLevel } from '../types/skillquest';
+import { usePiUser } from '../pi/PiAuth';
+import {
+  emptyStudentProgressBundle,
+  enrollInStructuredCourse,
+  fetchCoursesCatalog,
+  fetchStudentCurriculumProgress,
+  getContinueLessonForCourse,
+  isCurriculumAdminHandle,
+} from '../services/curriculumService';
+import {
+  CurriculumCourse,
+  DifficultyLevel,
+  StudentCurriculumProgressBundle,
+} from '../types/skillquest';
 
 export function ExploreSkillsPage() {
   const {
@@ -51,14 +66,44 @@ export function ExploreSkillsPage() {
     enrollInPath,
     navigate,
     openSubSkillLesson,
+    openCourse,
     effectiveSubscriptionTier,
     starterSubSkillId,
     isSubSkillAccessible,
     showToast,
   } = useSkillQuest();
+  const { googleUser, user: authUser } = useAuth();
+  const { user: piUser } = usePiUser();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [difficultyFilter, setDifficultyFilter] = useState<DifficultyLevel | 'All'>('All');
+  const [structuredCourses, setStructuredCourses] = useState<CurriculumCourse[]>([]);
+  const [courseProgress, setCourseProgress] = useState<StudentCurriculumProgressBundle>(
+    emptyStudentProgressBundle
+  );
+
+  const isAdmin = isCurriculumAdminHandle(piUser?.username);
+  const studentKey = useMemo(() => {
+    if (piUser?.uid) return `pi_${piUser.uid}`;
+    if (googleUser?.uid) return `fb_${googleUser.uid}`;
+    if (authUser?.id) return `sb_${authUser.id}`;
+    return 'guest';
+  }, [authUser?.id, googleUser?.uid, piUser?.uid]);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      fetchCoursesCatalog(isAdmin),
+      fetchStudentCurriculumProgress(studentKey),
+    ]).then(([catalog, prog]) => {
+      if (!active) return;
+      setStructuredCourses(catalog.courses);
+      setCourseProgress(prog);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin, studentKey]);
 
   const ui = useMemo(() => getUiCopy(preferredLanguage), [preferredLanguage]);
   const t = <T,>(map: { en: T; ar?: T; fr?: T; es?: T; de?: T; tr?: T }): T =>
@@ -168,6 +213,29 @@ export function ExploreSkillsPage() {
     });
   }, [difficultyFilter, exploreCategoryFilter, preferredLanguage, searchQuery]);
 
+  const localizedStructuredCourses = useMemo(
+    () => structuredCourses.map((c) => getLocalizedCurriculumCourse(c, preferredLanguage)),
+    [preferredLanguage, structuredCourses]
+  );
+
+  const filteredStructuredCourses = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return localizedStructuredCourses.filter((c) => {
+      if (exploreCategoryFilter !== 'all' && c.categoryId !== exploreCategoryFilter) {
+        return false;
+      }
+      if (difficultyFilter !== 'All' && c.level !== difficultyFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        c.title.toLowerCase().includes(q) ||
+        c.subtitle.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q)
+      );
+    });
+  }, [difficultyFilter, exploreCategoryFilter, localizedStructuredCourses, searchQuery]);
+
   return (
     <div className="max-w-6xl mx-auto px-4 md:px-6 lg:px-8 py-6 md:py-8 space-y-8">
       {/* Header */}
@@ -210,16 +278,37 @@ export function ExploreSkillsPage() {
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => navigate('my-learning')}
-            className="sq-glass-btn min-h-[44px] px-4 py-2 rounded-full text-sm font-medium text-[#F3F4F6] inline-flex items-center gap-2 self-start md:self-auto whitespace-nowrap shrink-0"
-          >
-            <AssetIcon name="learn-books" size="xs" glow="cyan" />
-            <span>
-              {ui.nav.myLearning} ({profile.enrolledPathIds.length})
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto shrink-0">
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => navigate('admin-curriculum')}
+                className="sq-glass-btn min-h-[44px] px-4 py-2 rounded-full text-xs sm:text-sm font-semibold text-[#FDE68A] hover:text-[#B6F36A] inline-flex items-center gap-2 whitespace-nowrap"
+              >
+                <Crown className="w-4 h-4 text-[#FBBF24]" aria-hidden="true" />
+                <span>
+                  {t({
+                    en: 'Curriculum Manager',
+                    ar: 'إدارة المناهج',
+                    fr: 'Gestionnaire de cours',
+                    es: 'Gestor de currículo',
+                    de: 'Lehrplan-Manager',
+                    tr: 'Müfredat Yöneticisi',
+                  })}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('my-learning')}
+              className="sq-glass-btn min-h-[44px] px-4 py-2 rounded-full text-sm font-medium text-[#F3F4F6] inline-flex items-center gap-2 whitespace-nowrap"
+            >
+              <AssetIcon name="learn-books" size="xs" glow="cyan" />
+              <span>
+                {ui.nav.myLearning} ({profile.enrolledPathIds.length})
+              </span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -358,8 +447,8 @@ export function ExploreSkillsPage() {
         </div>
       </section>
 
-      {/* Specialized Sub-Skills Section */}
-      {(selectedCategory || searchQuery.trim().length > 0) && (
+      {/* Specialized Sub-Skills & Unified Courses Section */}
+      {(selectedCategory || searchQuery.trim().length > 0 || filteredStructuredCourses.length > 0) && (
         <section className="space-y-4 pt-2 border-t border-white/10">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
@@ -369,31 +458,40 @@ export function ExploreSkillsPage() {
                   {selectedCategory
                     ? `#${String(selectedCategory.order).padStart(2, '0')} · ${selectedCategory.outcomeSummary}`
                     : t({
-                        en: 'Matching Tracks',
-                        ar: 'المسارات المطابقة',
-                        fr: 'Spécialisations trouvées',
-                        es: 'Rutas encontradas',
-                        de: 'Passende Themen',
-                        tr: 'Eşleşen Dersler',
+                        en: 'Courses & Interactive Tracks',
+                        ar: 'الدورات والمسارات التفاعلية',
+                        fr: 'Cours et parcours interactifs',
+                        es: 'Cursos y rutas interactivas',
+                        de: 'Kurse & Interaktive Lernpfade',
+                        tr: 'Kurslar ve Etkileşimli Yollar',
                       })}
                 </span>
               </p>
               <h2 className="font-display text-xl font-bold text-[#F3F4F6]">
                 {selectedCategory
                   ? selectedCategory.name
-                  : t({
-                      en: 'Matching Curriculum Tracks',
-                      ar: 'المسارات المتخصصة المطابقة',
-                      fr: 'Spécialisations correspondantes',
-                      es: 'Especializaciones coincidentes',
-                      de: 'Passende Lehrplan-Module',
-                      tr: 'Eşleşen Uzmanlık Dalları',
-                    })}
+                  : searchQuery.trim().length > 0
+                    ? t({
+                        en: 'Matching Curriculum Tracks',
+                        ar: 'المسارات المتخصصة المطابقة',
+                        fr: 'Spécialisations correspondantes',
+                        es: 'Especializaciones coincidentes',
+                        de: 'Passende Lehrplan-Module',
+                        tr: 'Eşleşen Uzmanlık Dalları',
+                      })
+                    : t({
+                        en: 'Featured Interactive Courses',
+                        ar: 'الدورات المنهجية المتاحة مع قاعة الذكاء الاصطناعي',
+                        fr: 'Cours interactifs en vedette',
+                        es: 'Cursos interactivos destacados',
+                        de: 'Ausgewählte interaktive Kurse',
+                        tr: 'Öne Çıkan Etkileşimli Kurslar',
+                      })}
               </h2>
             </div>
 
             <span className="font-mono-num text-xs text-[#9CA3AF] tabular-nums">
-              {visibleSubSkills.length}{' '}
+              {visibleSubSkills.length + filteredStructuredCourses.length}{' '}
               {t({
                 en: 'tracks',
                 ar: 'مسار',
@@ -405,7 +503,7 @@ export function ExploreSkillsPage() {
             </span>
           </div>
 
-          {visibleSubSkills.length === 0 ? (
+          {visibleSubSkills.length === 0 && filteredStructuredCourses.length === 0 ? (
             <EmptyState
               icon={BookOpen}
               illustration="/assets/illustrations/ill-learner-workspace.webp"
@@ -433,6 +531,176 @@ export function ExploreSkillsPage() {
             />
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {filteredStructuredCourses.map((course) => {
+                const assetName = getCategoryAssetName(course.categoryId);
+                const cProgress = getContinueLessonForCourse(course, courseProgress);
+                const isEnrolled = Boolean(courseProgress.enrollments[course.id]);
+                const hasStarted = cProgress.completedCount > 0 || isEnrolled;
+
+                return (
+                  <div
+                    key={course.id}
+                    className="sq-kit-card-interactive rounded-2xl p-5 flex flex-col justify-between gap-4 group"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <GamificationIconContainer
+                            size="md"
+                            tone={hasStarted ? 'lime' : 'purple'}
+                            className="group-hover:scale-105 transition-transform"
+                          >
+                            <AssetIcon
+                              name={assetName}
+                              size="md"
+                              glow={hasStarted ? 'lime' : 'purple'}
+                            />
+                          </GamificationIconContainer>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                              <KitCategoryBadge categoryId={course.categoryId} />
+                              <KitDifficultyBadge difficulty={course.level} />
+                              {course.isFreePreviewCourse && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-[#B6F36A]/45 bg-[#B6F36A]/15 px-2 py-0.5 text-[10px] font-mono-num font-bold text-[#B6F36A]">
+                                  {t({
+                                    en: 'Free Full Course',
+                                    ar: 'دورة مجانية',
+                                    fr: 'Cours complet gratuit',
+                                    es: 'Curso completo gratis',
+                                    de: 'Kostenloser Komplettkurs',
+                                    tr: 'Ücretsiz Tam Kurs',
+                                  })}
+                                </span>
+                              )}
+                              {course.status === 'draft' && (
+                                <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-mono-num font-bold text-amber-200">
+                                  {t({
+                                    en: 'Draft',
+                                    ar: 'مسودة',
+                                    fr: 'Brouillon',
+                                    es: 'Borrador',
+                                    de: 'Entwurf',
+                                    tr: 'Taslak',
+                                  })}
+                                </span>
+                              )}
+                            </div>
+                            <h3 className="font-display text-base font-bold text-[#F3F4F6] group-hover:text-[#B6F36A] transition-colors leading-snug">
+                              {course.title}
+                            </h3>
+                          </div>
+                        </div>
+
+                        <KitStatChip
+                          icon="learn-books"
+                          label={`${cProgress.totalCount} ${ui.common.lessons}`}
+                        />
+                      </div>
+
+                      <p className="text-xs sm:text-sm text-[#D1D5DB] leading-relaxed">
+                        {course.description}
+                      </p>
+
+                      <div className="rounded-xl border border-white/10 bg-[#0B1022]/80 px-3.5 py-2.5">
+                        <p className="text-[11px] font-semibold text-[#C4B5FD]">
+                          {course.subtitle}
+                        </p>
+                        <p className="text-[11px] text-[#9CA3AF] mt-0.5">
+                          {course.durationWeeks}{' '}
+                          {t({
+                            en: 'Weeks',
+                            ar: 'أسابيع',
+                            fr: 'semaines',
+                            es: 'semanas',
+                            de: 'Wochen',
+                            tr: 'Hafta',
+                          })}{' '}
+                          · ~{course.estimatedHours}h · {course.modules.length}{' '}
+                          {t({
+                            en: 'Modules',
+                            ar: 'وحدات',
+                            fr: 'modules',
+                            es: 'módulos',
+                            de: 'Module',
+                            tr: 'Modül',
+                          })}{' '}
+                          · v{course.currentVersion}
+                        </p>
+                      </div>
+
+                      <XpProgressTrack
+                        variant="compact"
+                        percent={cProgress.progressPercent}
+                        currentValueLabel={
+                          cProgress.lastCompletedLesson
+                            ? `${t({
+                                en: 'Last',
+                                ar: 'آخر درس',
+                                fr: 'Dernière',
+                                es: 'Última',
+                                de: 'Zuletzt',
+                                tr: 'Son',
+                              })}: ${cProgress.lastCompletedLesson.title}`
+                            : `${cProgress.totalCount} ${ui.common.lessons}`
+                        }
+                        targetValueLabel={`${cProgress.completedCount}/${cProgress.totalCount} ${ui.common.lessons}`}
+                      />
+                    </div>
+
+                    <div className="pt-3 border-t border-white/10 flex items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          openCourse(course.id, cProgress.nextLesson?.id, true);
+                          void enrollInStructuredCourse(
+                            studentKey,
+                            course.id,
+                            cProgress.nextLesson?.id ?? null
+                          ).then((nextBundle) => {
+                            setCourseProgress(nextBundle);
+                          });
+                        }}
+                        className="sq-btn-primary min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-2 whitespace-nowrap"
+                      >
+                        <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>
+                          {cProgress.completedCount > 0 && cProgress.progressPercent < 100
+                            ? ui.common.continueLearning
+                            : cProgress.progressPercent >= 100
+                              ? t({
+                                  en: 'Review Curriculum',
+                                  ar: 'مراجعة الدورة',
+                                  fr: 'Revoir le programme',
+                                  es: 'Repasar curso',
+                                  de: 'Lehrplan wiederholen',
+                                  tr: 'Müfredatı Tekrarla',
+                                })
+                              : ui.common.startNow}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openCourse(course.id)}
+                        className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium text-[#DDD6FE] hover:text-[#B6F36A] inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                      >
+                        <span>
+                          {t({
+                            en: 'View Syllabus',
+                            ar: 'عرض الدروس',
+                            fr: 'Voir le programme',
+                            es: 'Ver temario',
+                            de: 'Lehrplan ansehen',
+                            tr: 'İçeriği Gör',
+                          })}
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
               {visibleSubSkills.map((sub) => {
                 const assetName = getCategoryAssetName(sub.categoryId);
                 const progress = getContinueLessonForSubSkill(

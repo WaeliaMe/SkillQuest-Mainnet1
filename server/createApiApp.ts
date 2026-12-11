@@ -4,6 +4,20 @@ import path from 'node:path';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
+import {
+  deleteCourseFromStore,
+  getCourseByIdFromStore,
+  listCoursesFromStore,
+  listCourseVersionsFromStore,
+  publishOrUnpublishCourseInStore,
+  readStudentProgressFromStore,
+  recordQuizAttemptInStore,
+  restoreCourseVersionFromStore,
+  saveCourseInStore,
+  saveProjectSubmissionInStore,
+  upsertLessonProgressInStore,
+  writeStudentEnrollmentInStore,
+} from './curriculumStore.ts';
 
 const envLocalPath = path.resolve(process.cwd(), '.env.local');
 const parsedLocalEnv: Record<string, string> = fs.existsSync(envLocalPath)
@@ -122,6 +136,7 @@ function buildCspHeader(req: Request): string {
     'https://socialchain.app',
     'https://api.minepi.com',
     'https://sdk.minepi.com',
+    'https://cdn.jsdelivr.net',
     'https://*.googleapis.com',
     'https://identitytoolkit.googleapis.com',
     'https://securetoken.googleapis.com',
@@ -412,7 +427,7 @@ async function generateTutorContentWithRetry(
 ): Promise<{ text: string; modelUsed: string }> {
   const modelsToTry =
     primaryModel === 'gemini-4-hydrogen'
-      ? [primaryModel, 'gemini-3.1-flash-lite']
+      ? [primaryModel, 'gemini-3.5-flash-lite']
       : [primaryModel];
 
   let lastError: unknown;
@@ -1453,7 +1468,7 @@ export function createApiApp(): express.Express {
     const language = parseLanguage(req.body?.language);
     const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
     const contextSummary =
-      typeof req.body?.contextSummary === 'string' ? req.body.contextSummary.trim().slice(0, 600) : '';
+      typeof req.body?.contextSummary === 'string' ? req.body.contextSummary.trim().slice(0, 1800) : '';
     const rawHistory: unknown[] = Array.isArray(req.body?.history)
       ? (req.body.history as unknown[]).slice(-10)
       : [];
@@ -1467,18 +1482,19 @@ export function createApiApp(): express.Express {
     }
 
     const chatLanguageMap: Record<SupportedLanguage, string> = {
-      ar: 'Respond strictly in clear, fluent, natural Modern Standard Arabic (you may include short English technical/code terms in backticks where helpful). Be concise, warm, accurate, and encouraging.',
-      fr: 'Respond strictly in clear, natural French. Be concise, warm, accurate, and practical.',
-      es: 'Respond strictly in clear, natural Spanish. Be concise, warm, accurate, and practical.',
-      de: 'Respond strictly in clear, natural German. Be concise, warm, accurate, and practical.',
-      tr: 'Respond strictly in clear, natural Turkish. Be concise, warm, accurate, and practical.',
+      ar: 'LANGUAGE PURITY RULE: Write 100% of prose, headings, transitions, and explanations in fluent, clear Modern Standard Arabic. NEVER switch mid-sentence into English clauses or English transition phrases. Only when citing an essential code keyword, function, or mode name, place the brief token inside backticks (e.g. `print()`) and immediately explain its meaning educationally in Arabic. Be concise, warm, accurate, and encouraging.',
+      fr: 'LANGUAGE PURITY RULE: Write 100% of prose, headings, transitions, and explanations in clear, natural French. NEVER switch mid-sentence into English prose or English transition words. Keep only mandatory code keywords/identifiers concisely inside backticks and explain them educationally in French.',
+      es: 'LANGUAGE PURITY RULE: Write 100% of prose, headings, transitions, and explanations in clear, natural Spanish. NEVER switch mid-sentence into English prose or English transition words. Keep only mandatory code keywords/identifiers concisely inside backticks and explain them educationally in Spanish.',
+      de: 'LANGUAGE PURITY RULE: Write 100% of prose, headings, transitions, and explanations in clear, natural German. NEVER switch mid-sentence into English prose or English transition words. Keep only mandatory code keywords/identifiers concisely inside backticks and explain them educationally in German.',
+      tr: 'LANGUAGE PURITY RULE: Write 100% of prose, headings, transitions, and explanations in clear, natural Turkish. NEVER switch mid-sentence into English prose or English transition words. Keep only mandatory code keywords/identifiers concisely inside backticks and explain them educationally in Turkish.',
       en: 'Respond in clear, fluent, natural English. Be concise, warm, accurate, and practical.',
     };
 
     const systemInstruction = [
-      'You are the SkillQuest AI Assistant & Personal Learning Coach.',
+      'You are the SkillQuest AI Assistant, Study Organizer & Personal Learning Coach.',
       chatLanguageMap[language],
       'Help learners understand concepts clearly, answer questions directly, give practical micro-examples, and guide their next step.',
+      'STUDY ORGANIZATION & PLANNING RULE: When the learner asks you to organize their lessons, build a study plan, prioritize what to study, or decide what to do next, create a clear, structured, actionable schedule (with Step 1, Step 2, Step 3, daily focus, and recommended order) grounded ONLY in the tracks, active courses (such as Python Foundations or their enrolled sub-skills), XP/level, and goals present in Current Learner Context. Do not invent fake courses or claim actions you cannot execute.',
       contextSummary ? `Current Learner Context: ${contextSummary}` : '',
     ]
       .filter(Boolean)
@@ -1509,7 +1525,7 @@ export function createApiApp(): express.Express {
       const primaryModel = getConfiguredGeminiModel();
       const modelsToTry =
         primaryModel === 'gemini-4-hydrogen'
-          ? [primaryModel, 'gemini-3.1-flash-lite']
+          ? [primaryModel, 'gemini-3.5-flash-lite']
           : [primaryModel];
 
       let replyText = '';
@@ -1692,12 +1708,12 @@ export function createApiApp(): express.Express {
       TUTOR_MODE_INSTRUCTIONS[mode] ?? TUTOR_MODE_INSTRUCTIONS['teach-me'];
 
     const LANGUAGE_DIRECTIVES: Record<SupportedLanguage, string> = {
-      ar: 'Language Requirement: Write ALL learner-facing text (`reply`, `hint`, `suggestedPrompts`, `boardContent.title`, `boardContent.summary`, `boardContent.inShort`, `boardContent.keywords`, `boardContent.diagramNodes`, `boardContent.timeline`, `boardContent.decisionFlow`, `boardContent.conceptMap`, `boardContent.steps`, `boardContent.chartData`, `boardContent.comparison`, `boardContent.keyTakeaways`) in natural, modern, easy-to-speak Arabic (keep code snippets and key technical terms in English inside backticks when appropriate).',
-      fr: 'Language Requirement: Write ALL learner-facing text (`reply`, `hint`, `suggestedPrompts`, `boardContent.title`, `boardContent.summary`, `boardContent.inShort`, `boardContent.keywords`, `boardContent.diagramNodes`, `boardContent.timeline`, `boardContent.decisionFlow`, `boardContent.conceptMap`, `boardContent.steps`, `boardContent.chartData`, `boardContent.comparison`, `boardContent.keyTakeaways`) in clear, natural, modern French suitable for spoken classroom teaching.',
-      es: 'Language Requirement: Write ALL learner-facing text (`reply`, `hint`, `suggestedPrompts`, and all `boardContent` titles, scenes, and takeaways) in clear, natural, modern Spanish suitable for spoken classroom teaching.',
-      de: 'Language Requirement: Write ALL learner-facing text (`reply`, `hint`, `suggestedPrompts`, and all `boardContent` titles, scenes, and takeaways) in clear, natural, modern German suitable for spoken classroom teaching.',
-      tr: 'Language Requirement: Write ALL learner-facing text (`reply`, `hint`, `suggestedPrompts`, and all `boardContent` titles, scenes, and takeaways) in clear, natural, modern Turkish suitable for spoken classroom teaching.',
-      en: 'Language Requirement: Write all learner-facing text in clear, natural, encouraging English.',
+      ar: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of learner-facing fields (`reply`, `hint`, `suggestedPrompts`, `boardContent.title`, `boardContent.summary`, `boardContent.inShort`, `boardContent.keywords`, `boardContent.diagramNodes`, `boardContent.timeline`, `boardContent.decisionFlow`, `boardContent.conceptMap`, `boardContent.steps`, `boardContent.chartData`, `boardContent.comparison`, `boardContent.keyTakeaways`, and every `scenes[i].title`, `scenes[i].narration`, `scenes[i].keyword`, `scenes[i].takeaway`, `scenes[i].highlights`, `scenes[i].analogyBlocks`) in natural, eloquent, fluent Modern Standard Arabic. NEVER shift mid-sentence into English prose, English adjectives, or English fillers. Whenever mentioning an unavoidable English code keyword, Python syntax word, function, or system mode, wrap ONLY that brief identifier in backticks (e.g. `print()`, `if`, `while`) and immediately clarify what it means educationally in clear Arabic (except keep `imagePrompt` in English).',
+      fr: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of learner-facing fields (`reply`, `hint`, `suggestedPrompts`, `boardContent.*`, and every `scenes[i].*` except `imagePrompt`) in natural, fluent modern French. NEVER switch mid-sentence into English explanations or fillers. When citing a mandatory English code keyword, function, or mode, wrap ONLY that brief identifier in backticks and immediately explain its role in French.',
+      es: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of learner-facing fields (`reply`, `hint`, `suggestedPrompts`, `boardContent.*`, and every `scenes[i].*` except `imagePrompt`) in natural, fluent modern Spanish. NEVER switch mid-sentence into English explanations or fillers. When citing a mandatory English code keyword, function, or mode, wrap ONLY that brief identifier in backticks and immediately explain its role in Spanish.',
+      de: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of learner-facing fields (`reply`, `hint`, `suggestedPrompts`, `boardContent.*`, and every `scenes[i].*` except `imagePrompt`) in natural, fluent modern German. NEVER switch mid-sentence into English explanations or fillers. When citing a mandatory English code keyword, function, or mode, wrap ONLY that brief identifier in backticks and immediately explain its role in German.',
+      tr: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of learner-facing fields (`reply`, `hint`, `suggestedPrompts`, `boardContent.*`, and every `scenes[i].*` except `imagePrompt`) in natural, fluent modern Turkish. NEVER switch mid-sentence into English explanations or fillers. When citing a mandatory English code keyword, function, or mode, wrap ONLY that brief identifier in backticks and immediately explain its role in Turkish.',
+      en: 'Language Requirement: Write all learner-facing text in clear, fluent, natural, encouraging English.',
     };
     const languageDirective = LANGUAGE_DIRECTIVES[language];
 
@@ -1809,25 +1825,59 @@ export function createApiApp(): express.Express {
         ? context.lessonObjectives.filter((o: unknown): o is string => typeof o === 'string' && o.trim().length > 0)
         : [];
 
-      const extendedTitlesEn = [
-        'Deep Worked Example & Guided Breakdown',
-        'Error Diagnosis: Pitfalls vs Clean Fixes',
-        'Progressive Mastery Drill',
-        'Real-World Integration & Synthesis',
-      ];
-      const extendedTitlesAr = [
-        'مثال تطبيقي معمّق خطوة بخطوة',
-        'تشخيص الأخطاء الشائعة وتصحيحها',
-        'تدريب إتقان متدرّج وموجّه',
-        'الربط التطبيقي الشامل قبل التمرين',
-      ];
-      const isArLang = language === 'ar';
+      const pickLang = <T,>(map: Record<SupportedLanguage, T>): T => map[language] ?? map.en;
+
+      const extendedTitles = pickLang<string[]>({
+        en: [
+          'Deep Worked Example & Guided Breakdown',
+          'Error Diagnosis: Pitfalls vs Clean Fixes',
+          'Progressive Mastery Drill',
+          'Real-World Integration & Synthesis',
+        ],
+        ar: [
+          'مثال تطبيقي معمّق خطوة بخطوة',
+          'تشخيص الأخطاء الشائعة وتصحيحها',
+          'تدريب إتقان متدرّج وموجّه',
+          'الربط التطبيقي الشامل قبل التمرين',
+        ],
+        fr: [
+          'Exemple détaillé et analyse pas à pas',
+          'Diagnostic des erreurs : pièges vs solutions',
+          'Exercice progressif de maîtrise',
+          'Synthèse et application concrète',
+        ],
+        es: [
+          'Ejemplo práctico profundo paso a paso',
+          'Diagnóstico de errores y correcciones',
+          'Práctica progresiva de dominio',
+          'Integración real y síntesis final',
+        ],
+        de: [
+          'Vertieftes Praxisbeispiel Schritt für Schritt',
+          'Fehlerdiagnose: Stolperfallen vs. Lösungen',
+          'Schrittweises Meisterschaftstraining',
+          'Praxis-Integration & Gesamtsynthese',
+        ],
+        tr: [
+          'Derinlemesine Çözümlü Örnek ve Adımlar',
+          'Hata Analizi: Yaygın Hatalar ve Doğru Çözümler',
+          'Kademeli Ustalık Alıştırması',
+          'Gerçek Dünya Entegrasyonu ve Özet',
+        ],
+      });
 
       const exampleSnippetStr =
         typeof context.practicalExample === 'string' && context.practicalExample.trim()
           ? context.practicalExample.trim()
           : lessonTitleStr;
-      const exampleLabelPrefix = isArLang ? 'مثال عملي:' : 'Example:';
+      const exampleLabelPrefix = pickLang({
+        en: 'Example:',
+        ar: 'مثال عملي:',
+        fr: 'Exemple :',
+        es: 'Ejemplo:',
+        de: 'Beispiel:',
+        tr: 'Örnek:',
+      });
       const summaryText =
         typeof rawBoard.summary === 'string' && rawBoard.summary.trim()
           ? rawBoard.summary.trim()
@@ -1853,9 +1903,75 @@ export function createApiApp(): express.Express {
         pitfallTip: string,
         practiceNote: string
       ) =>
-        isArLang
-          ? `في هذه الجلسة بعنوان "${focusTitle}" ضمن درس "${lessonTitleStr}"، نأخذ وقتنا الكافي لفهم الفكرة من جذورها دون استعجال. ${primaryPoint} ولماذا يهمنا هذا المفهوم عملياً؟ لأنه يمنحك قاعدة ذهنية واضحة تربط الأسباب بالنتائج بدلاً من الحفظ السطحي. لاحظ المثال التالي خطوة بخطوة: ${exampleSnippetStr}. انتبه أيضاً إلى الخطأ الشائع الذي نريد تجنّبه هنا: ${pitfallTip}. وأخيراً اربط هذا الفهم مباشرة بتطبيقك العملي: ${practiceNote}`
-          : `In this session on "${focusTitle}" inside "${lessonTitleStr}", we take the time to unpack every layer clearly without rushing. ${primaryPoint} Understanding why this works gives you a reliable mental model instead of memorizing isolated rules. Let us walk through it step by step with a concrete example: ${exampleSnippetStr}. Watch out for the common pitfall to avoid here: ${pitfallTip}. Finally, carry this insight directly into your practice: ${practiceNote}`;
+        pickLang({
+          ar: `في هذه الجلسة بعنوان "${focusTitle}" ضمن درس "${lessonTitleStr}"، نأخذ وقتنا الكافي لفهم الفكرة من جذورها دون استعجال. ${primaryPoint} ولماذا يهمنا هذا المفهوم عملياً؟ لأنه يمنحك قاعدة ذهنية واضحة تربط الأسباب بالنتائج بدلاً من الحفظ السطحي. لاحظ المثال التالي خطوة بخطوة: ${exampleSnippetStr}. انتبه أيضاً إلى الخطأ الشائع الذي نريد تجنّبه هنا: ${pitfallTip}. وأخيراً اربط هذا الفهم مباشرة بتطبيقك العملي: ${practiceNote}`,
+          fr: `Dans cette séance intitulée « ${focusTitle} » au sein de « ${lessonTitleStr} », prenons le temps d’explorer l’idée en profondeur sans précipitation. ${primaryPoint} Comprendre la logique sous-jacente vous donne un repère solide plutôt qu’une mémorisation mécanique. Observons ensemble l’exemple concret étape par étape : ${exampleSnippetStr}. Restez vigilant face à ce piège courant : ${pitfallTip}. Enfin, reliez directement cette notion à votre pratique : ${practiceNote}`,
+          es: `En esta sesión sobre "${focusTitle}" dentro de "${lessonTitleStr}", nos tomamos el tiempo necesario para comprender cada detalle con claridad. ${primaryPoint} Entender por qué funciona así te da un criterio sólido en lugar de memorizar reglas sueltas. Recorramos paso a paso este ejemplo concreto: ${exampleSnippetStr}. Presta especial atención al error habitual que conviene evitar aquí: ${pitfallTip}. Por último, conecta esta idea directamente con tu práctica: ${practiceNote}`,
+          de: `In dieser Einheit zu „${focusTitle}“ innerhalb von „${lessonTitleStr}“ nehmen wir uns bewusst Zeit, jedes Detail klar zu durchdringen. ${primaryPoint} Zu verstehen, warum etwas funktioniert, ersetzt reines Auswendiglernen durch echte Sicherheit. Gehen wir dieses konkrete Beispiel Schritt für Schritt durch: ${exampleSnippetStr}. Achte besonders auf diese typische Fehlerquelle: ${pitfallTip}. Übertrage diese Erkenntnis nun direkt in deine Praxis: ${practiceNote}`,
+          tr: `"${lessonTitleStr}" dersi içindeki "${focusTitle}" oturumunda konuyu acele etmeden temelden kavrayacağız. ${primaryPoint} Mantığın neden böyle işlediğini görmek ezber yerine kalıcı ustalık kazandırır. Şimdi şu somut örneği adım adım inceleyelim: ${exampleSnippetStr}. Kaçınmamız gereken yaygın hataya da dikkat edelim: ${pitfallTip}. Son olarak bu bilgiyi doğrudan uygulamana taşı: ${practiceNote}`,
+          en: `In this session on "${focusTitle}" inside "${lessonTitleStr}", we take the time to unpack every layer clearly without rushing. ${primaryPoint} Understanding why this works gives you a reliable mental model instead of memorizing isolated rules. Let us walk through it step by step with a concrete example: ${exampleSnippetStr}. Watch out for the common pitfall to avoid here: ${pitfallTip}. Finally, carry this insight directly into your practice: ${practiceNote}`,
+        });
+
+      const scene2Title =
+        outlineList[1] ||
+        keywordsArr[1] ||
+        pickLang({
+          en: 'Core Structure',
+          ar: 'البنية والمكونات الأساسية',
+          fr: 'Structure fondamentale',
+          es: 'Estructura fundamental',
+          de: 'Grundstruktur',
+          tr: 'Temel Yapı',
+        });
+      const scene3Title =
+        outlineList[2] ||
+        pickLang({
+          en: 'Step-by-Step Mechanism',
+          ar: 'آلية العمل خطوة بخطوة',
+          fr: 'Mécanisme étape par étape',
+          es: 'Mecanismo paso a paso',
+          de: 'Schritt-für-Schritt-Ablauf',
+          tr: 'Adım Adım İşleyiş',
+        });
+      const scene4Title =
+        outlineList[3] ||
+        pickLang({
+          en: 'Real-World Illustrated Example',
+          ar: 'مثال واقعي مصوّر',
+          fr: 'Exemple concret illustré',
+          es: 'Ejemplo práctico ilustrado',
+          de: 'Anschauliches Praxisbeispiel',
+          tr: 'Gerçek Hayat Örneği',
+        });
+      const scene5Title =
+        outlineList[4] ||
+        pickLang({
+          en: 'Common Mistakes vs Best Practice',
+          ar: 'الأخطاء الشائعة مقابل الأسلوب الصحيح',
+          fr: 'Erreurs courantes vs bonnes pratiques',
+          es: 'Errores comunes vs buenas prácticas',
+          de: 'Typische Fehler vs. Best Practice',
+          tr: 'Yaygın Hatalar ve Doğru Yaklaşım',
+        });
+      const scene6Title =
+        outlineList[5] ||
+        pickLang({
+          en: 'Guided Walkthrough',
+          ar: 'تطبيق عملي موجّه',
+          fr: 'Application guidée',
+          es: 'Práctica guiada',
+          de: 'Geführte Umsetzung',
+          tr: 'Rehberli Uygulama',
+        });
+
+      const kwLabels = pickLang({
+        en: ['Concept', 'Structure', 'Process', 'Example', 'Contrast', 'Practice', 'Deepen', 'Verify', 'Drill', 'Mastery'],
+        ar: ['المفهوم', 'البنية', 'التسلسل', 'المثال', 'المقارنة', 'التطبيق', 'التعمّق', 'التحقق', 'التدريب', 'الإتقان'],
+        fr: ['Concept', 'Structure', 'Processus', 'Exemple', 'Contraste', 'Pratique', 'Approfondir', 'Vérifier', 'Exercice', 'Maîtrise'],
+        es: ['Concepto', 'Estructura', 'Proceso', 'Ejemplo', 'Contraste', 'Práctica', 'Profundizar', 'Verificar', 'Ejercicio', 'Dominio'],
+        de: ['Konzept', 'Struktur', 'Ablauf', 'Beispiel', 'Vergleich', 'Praxis', 'Vertiefung', 'Prüfung', 'Training', 'Meisterschaft'],
+        tr: ['Kavram', 'Yapı', 'Süreç', 'Örnek', 'Karşılaştırma', 'Uygulama', 'Derinleşme', 'Doğrulama', 'Alıştırma', 'Ustalık'],
+      });
 
       const fallbackSceneTemplates = [
         {
@@ -1868,16 +1984,21 @@ export function createApiApp(): express.Express {
           narration: buildFullNarration(
             outlineList[0] || lessonTitleStr,
             summaryText,
-            isArLang
-              ? 'الانتقال للتطبيق قبل استيعاب الفكرة المحورية التي يرتكز عليها الدرس.'
-              : 'Jumping straight into exercises before grasping the underlying core concept.',
+            pickLang({
+              ar: 'الانتقال للتطبيق قبل استيعاب الفكرة المحورية التي يرتكز عليها الدرس.',
+              fr: 'Passer directement aux exercices sans comprendre le principe central.',
+              es: 'Pasar directo a los ejercicios antes de comprender el principio central.',
+              de: 'Direkt in Übungen springen, bevor das Grundprinzip verstanden ist.',
+              tr: 'Temel kavramı anlamadan doğrudan alıştırmaya geçmek.',
+              en: 'Jumping straight into exercises before grasping the underlying core concept.',
+            }),
             inShortText
           ),
           visualKind: 'nano_image',
           imagePrompt: `Atmospheric educational illustration introducing "${lessonTitleStr}" in ${String(
             context.subSkillName ?? 'this track'
           )}.`,
-          keyword: keywordsArr[0] ?? lessonTitleStr.split(' ')[0] ?? 'Concept',
+          keyword: keywordsArr[0] ?? kwLabels[0],
           takeaway: inShortText,
           accentColor: 'purple',
           highlights: [
@@ -1887,18 +2008,23 @@ export function createApiApp(): express.Express {
         },
         {
           id: 'scene-2',
-          title: outlineList[1] || keywordsArr[1] || (isArLang ? 'البنية والمكونات الأساسية' : 'Core Structure'),
+          title: scene2Title,
           narration: buildFullNarration(
-            outlineList[1] || (isArLang ? 'البنية والمكونات الأساسية' : 'Core Structure'),
+            scene2Title,
             objectivesArr[0] || summaryText,
-            isArLang
-              ? 'الخلط بين أجزاء البنية الأساسية أو إغفال العلاقة بينها.'
-              : 'Confusing the individual building blocks or skipping how they connect together.',
+            pickLang({
+              ar: 'الخلط بين أجزاء البنية الأساسية أو إغفال العلاقة بينها.',
+              fr: 'Confondre les différents composants ou ignorer leur lien.',
+              es: 'Confundir los componentes básicos o pasar por alto cómo se conectan.',
+              de: 'Einzelne Bausteine verwechseln oder ihr Zusammenspiel übersehen.',
+              tr: 'Temel bileşenleri karıştırmak veya aralarındaki bağlantıyı atlamak.',
+              en: 'Confusing the individual building blocks or skipping how they connect together.',
+            }),
             objectivesArr[1] || inShortText
           ),
           visualKind: 'diagram',
           imagePrompt: `Structured 3-step visual breakdown of key building blocks in "${lessonTitleStr}".`,
-          keyword: keywordsArr[1] ?? 'Structure',
+          keyword: keywordsArr[1] ?? kwLabels[1],
           takeaway: objectivesArr[0] || lessonTitleStr,
           accentColor: 'cyan',
           highlights: [
@@ -1906,25 +2032,45 @@ export function createApiApp(): express.Express {
             objectivesArr[1] || `${exampleLabelPrefix} ${exampleSnippetStr.slice(0, 110)}`,
           ],
           analogyBlocks: [
-            { badge: isArLang ? '١ · الأساس' : '1 · Core', label: keywordsArr[0] ?? lessonTitleStr.slice(0, 24), sublabel: (objectivesArr[0] || lessonTitleStr).slice(0, 36), accent: 'cyan' },
-            { badge: isArLang ? '٢ · الآلية' : '2 · Method', label: keywordsArr[1] ?? (outlineList[1] || 'Flow').slice(0, 24), sublabel: (objectivesArr[1] || exampleSnippetStr).slice(0, 36), accent: 'amber' },
-            { badge: isArLang ? '٣ · النتيجة' : '3 · Outcome', label: keywordsArr[2] ?? (isArLang ? 'التطبيق' : 'Practice'), sublabel: exampleSnippetStr.slice(0, 36), accent: 'lime' },
+            {
+              badge: pickLang({ ar: '١ · الأساس', fr: '1 · Base', es: '1 · Base', de: '1 · Kern', tr: '1 · Öz', en: '1 · Core' }),
+              label: keywordsArr[0] ?? lessonTitleStr.slice(0, 24),
+              sublabel: (objectivesArr[0] || lessonTitleStr).slice(0, 36),
+              accent: 'cyan',
+            },
+            {
+              badge: pickLang({ ar: '٢ · الآلية', fr: '2 · Méthode', es: '2 · Método', de: '2 · Ablauf', tr: '2 · Yöntem', en: '2 · Method' }),
+              label: keywordsArr[1] ?? scene2Title.slice(0, 24),
+              sublabel: (objectivesArr[1] || exampleSnippetStr).slice(0, 36),
+              accent: 'amber',
+            },
+            {
+              badge: pickLang({ ar: '٣ · النتيجة', fr: '3 · Résultat', es: '3 · Resultado', de: '3 · Ergebnis', tr: '3 · Sonuç', en: '3 · Outcome' }),
+              label: keywordsArr[2] ?? kwLabels[5],
+              sublabel: exampleSnippetStr.slice(0, 36),
+              accent: 'lime',
+            },
           ],
         },
         {
           id: 'scene-3',
-          title: outlineList[2] || (isArLang ? 'آلية العمل خطوة بخطوة' : 'Step-by-Step Mechanism'),
+          title: scene3Title,
           narration: buildFullNarration(
-            outlineList[2] || (isArLang ? 'آلية العمل خطوة بخطوة' : 'Step-by-Step Mechanism'),
+            scene3Title,
             objectivesArr[1] || summaryText,
-            isArLang
-              ? 'تنفيذ الخطوات بترتيب عشوائي دون التحقق من مخرجات كل مرحلة.'
-              : 'Executing steps out of sequence without verifying the intermediate output.',
+            pickLang({
+              ar: 'تنفيذ الخطوات بترتيب عشوائي دون التحقق من مخرجات كل مرحلة.',
+              fr: 'Exécuter les étapes dans le désordre sans vérifier les résultats intermédiaires.',
+              es: 'Ejecutar los pasos sin orden ni verificar el resultado intermedio.',
+              de: 'Schritte ungeordnet ausführen, ohne Zwischenergebnisse zu prüfen.',
+              tr: 'Ara çıktıları doğrulamadan adımları rastgele sırayla uygulamak.',
+              en: 'Executing steps out of sequence without verifying the intermediate output.',
+            }),
             exercisePromptText
           ),
           visualKind: 'diagram',
           imagePrompt: `Clear step-by-step illustrated workflow diagram for "${lessonTitleStr}".`,
-          keyword: keywordsArr[2] ?? 'Process',
+          keyword: keywordsArr[2] ?? kwLabels[2],
           takeaway: objectivesArr[1] || lessonTitleStr,
           accentColor: 'amber',
           highlights: [
@@ -1934,18 +2080,23 @@ export function createApiApp(): express.Express {
         },
         {
           id: 'scene-4',
-          title: outlineList[3] || (isArLang ? 'مثال واقعي مصوّر' : 'Real-World Illustrated Example'),
+          title: scene4Title,
           narration: buildFullNarration(
-            outlineList[3] || (isArLang ? 'مثال واقعي مصوّر' : 'Real-World Illustrated Example'),
+            scene4Title,
             `${summaryText} ${objectivesArr[0] || ''}`.trim(),
-            isArLang
-              ? 'حفظ المثال حرفياً دون فهم لماذا صيغ بهذه الطريقة في هذا السياق.'
-              : 'Copying the example mechanically without seeing why each part was chosen.',
+            pickLang({
+              ar: 'حفظ المثال حرفياً دون فهم لماذا صيغ بهذه الطريقة في هذا السياق.',
+              fr: 'Copier l’exemple mécaniquement sans comprendre pourquoi chaque élément est choisi.',
+              es: 'Copiar el ejemplo mecánicamente sin ver por qué se eligió cada parte.',
+              de: 'Das Beispiel mechanisch kopieren, ohne den Grund jedes Details zu verstehen.',
+              tr: 'Örneği neden öyle kurulduğunu anlamadan ezberleyip kopyalamak.',
+              en: 'Copying the example mechanically without seeing why each part was chosen.',
+            }),
             objectivesArr[2] || exercisePromptText
           ),
           visualKind: rawBoard.codeExample ? 'example' : rawBoard.pieData ? 'pie' : 'example',
           imagePrompt: `Concrete visual example depicting "${exampleSnippetStr.slice(0, 140)}".`,
-          keyword: keywordsArr[0] ?? 'Example',
+          keyword: keywordsArr[0] ?? kwLabels[3],
           takeaway: exampleSnippetStr.slice(0, 140),
           accentColor: 'lime',
           highlights: [
@@ -1955,18 +2106,23 @@ export function createApiApp(): express.Express {
         },
         {
           id: 'scene-5',
-          title: outlineList[4] || (isArLang ? 'الأخطاء الشائعة مقابل الأسلوب الصحيح' : 'Common Mistakes vs Best Practice'),
+          title: scene5Title,
           narration: buildFullNarration(
-            outlineList[4] || (isArLang ? 'الأخطاء الشائعة مقابل الأسلوب الصحيح' : 'Common Mistakes vs Best Practice'),
+            scene5Title,
             objectivesArr[2] || inShortText,
-            isArLang
-              ? 'التسرع في كتابة الحل أو النطق دون مراجعة القاعدة والشروط.'
-              : 'Rushing through details without double-checking precision, edge cases, and structure.',
+            pickLang({
+              ar: 'التسرع في كتابة الحل أو التطبيق دون مراجعة القاعدة والشروط.',
+              fr: 'Se précipiter sans vérifier la structure, la précision ni les cas limites.',
+              es: 'Apresurarse sin revisar la precisión, la estructura ni los casos límite.',
+              de: 'Überhastet handeln, ohne Struktur und Sonderfälle zu prüfen.',
+              tr: 'Yapıyı, doğruluğu ve uç durumları kontrol etmeden acele etmek.',
+              en: 'Rushing through details without double-checking precision, edge cases, and structure.',
+            }),
             objectivesArr[0] || exerciseTitleText
           ),
           visualKind: rawBoard.chartData ? 'chart' : 'comparison',
           imagePrompt: `Two-column visual contrast illustration for "${lessonTitleStr}".`,
-          keyword: keywordsArr[1] ?? 'Contrast',
+          keyword: keywordsArr[1] ?? kwLabels[4],
           takeaway: objectivesArr[2] || lessonTitleStr,
           accentColor: 'purple',
           highlights: [
@@ -1976,18 +2132,23 @@ export function createApiApp(): express.Express {
         },
         {
           id: 'scene-6',
-          title: outlineList[5] || (isArLang ? 'تطبيق عملي موجّه' : 'Guided Walkthrough'),
+          title: scene6Title,
           narration: buildFullNarration(
-            outlineList[5] || (isArLang ? 'تطبيق عملي موجّه' : 'Guided Walkthrough'),
+            scene6Title,
             exercisePromptText,
-            isArLang
-              ? 'محاولة حل التمرين دفعة واحدة بدلاً من تقسيمه إلى خطوات صغيرة واضحة.'
-              : 'Trying to solve the whole task at once instead of validating small milestones.',
+            pickLang({
+              ar: 'محاولة حل التمرين دفعة واحدة بدلاً من تقسيمه إلى خطوات صغيرة واضحة.',
+              fr: 'Vouloir tout résoudre d’un bloc au lieu de valider étape par étape.',
+              es: 'Intentar resolver toda la tarea de golpe en lugar de validar pasos pequeños.',
+              de: 'Alles auf einmal lösen wollen statt kleine Zwischenziele zu prüfen.',
+              tr: 'Küçük adımları doğrulamak yerine tüm görevi tek seferde çözmeye çalışmak.',
+              en: 'Trying to solve the whole task at once instead of validating small milestones.',
+            }),
             exerciseTitleText
           ),
           visualKind: 'diagram',
           imagePrompt: `Guided practical walkthrough diagram showing milestones toward "${exerciseTitleText}".`,
-          keyword: keywordsArr[2] ?? 'Practice',
+          keyword: keywordsArr[2] ?? kwLabels[5],
           takeaway: exerciseTitleText,
           accentColor: 'cyan',
           highlights: [
@@ -1997,18 +2158,23 @@ export function createApiApp(): express.Express {
         },
         {
           id: 'scene-7',
-          title: outlineList[6] || (isArLang ? extendedTitlesAr[0] : extendedTitlesEn[0]),
+          title: outlineList[6] || extendedTitles[0],
           narration: buildFullNarration(
-            outlineList[6] || (isArLang ? extendedTitlesAr[0] : extendedTitlesEn[0]),
+            outlineList[6] || extendedTitles[0],
             inShortText,
-            isArLang
-              ? 'تجاهل الترابط بين التفاصيل الفرعية والهدف النهائي للمسار.'
-              : 'Losing sight of how minor details reinforce the overarching goal.',
+            pickLang({
+              ar: 'تجاهل الترابط بين التفاصيل الفرعية والهدف النهائي للمسار.',
+              fr: 'Perdre de vue comment chaque détail soutient l’objectif final.',
+              es: 'Perder de vista cómo los detalles refuerzan la meta principal.',
+              de: 'Aus dem Blick verlieren, wie Einzelheiten das Gesamtziel stützen.',
+              tr: 'Küçük ayrıntıların ana hedefi nasıl desteklediğini gözden kaçırmak.',
+              en: 'Losing sight of how minor details reinforce the overarching goal.',
+            }),
             objectivesArr[1] || exercisePromptText
           ),
           visualKind: 'example',
           imagePrompt: `Deep practical demonstration visual for "${lessonTitleStr}".`,
-          keyword: keywordsArr[0] ?? 'Deepen',
+          keyword: keywordsArr[0] ?? kwLabels[6],
           takeaway: inShortText,
           accentColor: 'lime',
           highlights: [
@@ -2018,18 +2184,23 @@ export function createApiApp(): express.Express {
         },
         {
           id: 'scene-8',
-          title: outlineList[7] || (isArLang ? extendedTitlesAr[1] : extendedTitlesEn[1]),
+          title: outlineList[7] || extendedTitles[1],
           narration: buildFullNarration(
-            outlineList[7] || (isArLang ? extendedTitlesAr[1] : extendedTitlesEn[1]),
+            outlineList[7] || extendedTitles[1],
             objectivesArr[1] || exercisePromptText,
-            isArLang
-              ? 'الاكتفاء بأول محاولة دون فحص الحالات الخاصة أو الأخطاء الدقيقة.'
-              : 'Stopping after the first attempt without testing boundary cases or clarity.',
+            pickLang({
+              ar: 'الاكتفاء بأول محاولة دون فحص الحالات الخاصة أو الأخطاء الدقيقة.',
+              fr: 'S’arrêter au premier essai sans tester les cas particuliers.',
+              es: 'Detenerse tras el primer intento sin comprobar casos límite ni claridad.',
+              de: 'Nach dem ersten Versuch aufhören, ohne Grenzfälle zu testen.',
+              tr: 'İlk denemede durup sınır durumları veya doğruluğu test etmemek.',
+              en: 'Stopping after the first attempt without testing boundary cases or clarity.',
+            }),
             inShortText
           ),
           visualKind: 'comparison',
           imagePrompt: `Diagnostic problem-solving visual contrasting pitfalls and clean patterns for "${lessonTitleStr}".`,
-          keyword: keywordsArr[1] ?? 'Verify',
+          keyword: keywordsArr[1] ?? kwLabels[7],
           takeaway: objectivesArr[1] || lessonTitleStr,
           accentColor: 'amber',
           highlights: [
@@ -2039,18 +2210,23 @@ export function createApiApp(): express.Express {
         },
         {
           id: 'scene-9',
-          title: outlineList[8] || (isArLang ? extendedTitlesAr[2] : extendedTitlesEn[2]),
+          title: outlineList[8] || extendedTitles[2],
           narration: buildFullNarration(
-            outlineList[8] || (isArLang ? extendedTitlesAr[2] : extendedTitlesEn[2]),
+            outlineList[8] || extendedTitles[2],
             exercisePromptText,
-            isArLang
-              ? 'تجاوز التدريب المتدرج سريعاً دون ترسيخ الخطوات في الذاكرة العملية.'
-              : 'Skipping deliberate repetition that builds intuitive recall under real conditions.',
+            pickLang({
+              ar: 'تجاوز التدريب المتدرج سريعاً دون ترسيخ الخطوات في الذاكرة العملية.',
+              fr: 'Sauter la pratique régulière qui forge les automatismes solides.',
+              es: 'Omitir la práctica deliberada que consolida la agilidad real.',
+              de: 'Gezielte Wiederholung überspringen, die echte Sicherheit aufbaut.',
+              tr: 'Kalıcı akıcılık kazandıran kademeli pratiği atlamak.',
+              en: 'Skipping deliberate repetition that builds intuitive recall under real conditions.',
+            }),
             objectivesArr[2] || exerciseTitleText
           ),
           visualKind: 'chart',
           imagePrompt: `Step-by-step mastery drill diagram for "${lessonTitleStr}".`,
-          keyword: keywordsArr[2] ?? 'Drill',
+          keyword: keywordsArr[2] ?? kwLabels[8],
           takeaway: exerciseTitleText,
           accentColor: 'purple',
           highlights: [
@@ -2060,18 +2236,23 @@ export function createApiApp(): express.Express {
         },
         {
           id: 'scene-10',
-          title: outlineList[9] || (isArLang ? extendedTitlesAr[3] : extendedTitlesEn[3]),
+          title: outlineList[9] || extendedTitles[3],
           narration: buildFullNarration(
-            outlineList[9] || (isArLang ? extendedTitlesAr[3] : extendedTitlesEn[3]),
+            outlineList[9] || extendedTitles[3],
             `${inShortText} ${summaryText}`.trim(),
-            isArLang
-              ? 'الاكتفاء بالفهم النظري دون تطبيق المهارة على مشروع أو اختبار واقعي.'
-              : 'Leaving concepts purely theoretical without proving mastery in real practice.',
+            pickLang({
+              ar: 'الاكتفاء بالفهم النظري دون تطبيق المهارة على مشروع أو اختبار واقعي.',
+              fr: 'Rester dans la théorie sans valider la compétence en situation réelle.',
+              es: 'Quedarse en lo teórico sin demostrar dominio en la práctica real.',
+              de: 'Im rein Theoretischen bleiben, ohne echte Anwendung zu erproben.',
+              tr: 'Kavramları gerçek uygulamada test etmeden yalnızca teoride bırakmak.',
+              en: 'Leaving concepts purely theoretical without proving mastery in real practice.',
+            }),
             exercisePromptText
           ),
           visualKind: 'nano_image',
           imagePrompt: `Clean executive mastery recap slide summarizing key takeaways for "${lessonTitleStr}".`,
-          keyword: keywordsArr[0] ?? 'Mastery',
+          keyword: keywordsArr[0] ?? kwLabels[9],
           takeaway: inShortText,
           accentColor: 'lime',
           highlights: [
@@ -2199,11 +2380,11 @@ export function createApiApp(): express.Express {
 
     const configuredModel = getConfiguredGeminiModel();
     const evalLangMap: Record<SupportedLanguage, string> = {
-      ar: 'Language Requirement: Write ALL evaluation fields (`summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation`) in clear, natural Arabic.',
-      fr: 'Language Requirement: Write ALL evaluation fields (`summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation`) in clear, natural French.',
-      es: 'Language Requirement: Write ALL evaluation fields (`summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation`) in clear, natural Spanish.',
-      de: 'Language Requirement: Write ALL evaluation fields (`summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation`) in clear, natural German.',
-      tr: 'Language Requirement: Write ALL evaluation fields (`summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation`) in clear, natural Turkish.',
+      ar: 'STRICT LANGUAGE PURITY: Write 100% of `summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation` in clear, fluent Modern Standard Arabic. Keep only brief Python keywords/functions in backticks and immediately clarify them in Arabic.',
+      fr: 'STRICT LANGUAGE PURITY: Write 100% of `summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation` in clear, fluent French without switching into English prose.',
+      es: 'STRICT LANGUAGE PURITY: Write 100% of `summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation` in clear, fluent Spanish without switching into English prose.',
+      de: 'STRICT LANGUAGE PURITY: Write 100% of `summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation` in clear, fluent German without switching into English prose.',
+      tr: 'STRICT LANGUAGE PURITY: Write 100% of `summary`, `strengths`, `mistakes`, `improvementGuidance`, `applyChallenge`, `nextRecommendation` in clear, fluent Turkish without switching into English prose.',
       en: 'Language Requirement: Write all evaluation fields in clear, natural English.',
     };
     const systemInstruction = [
@@ -2397,6 +2578,7 @@ export function createApiApp(): express.Express {
     const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
     const text = stripTextForSpeech(rawText).slice(0, 2800);
     const language = parseLanguage(req.body?.language);
+    const voiceTier = req.body?.voiceTier === 'studio' ? 'studio' : 'lite';
     const requestedVoice = req.body?.voiceName;
     const voiceName: 'Zephyr' | 'Kore' | 'Puck' | 'Fenrir' | 'Charon' =
       requestedVoice === 'Zephyr' ||
@@ -2405,7 +2587,7 @@ export function createApiApp(): express.Express {
       requestedVoice === 'Fenrir' ||
       requestedVoice === 'Charon'
         ? requestedVoice
-        : 'Zephyr';
+        : 'Charon';
 
     if (!text) {
       res.status(400).json({
@@ -2415,7 +2597,7 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const ttsCacheKey = `${voiceName}::${language}::${text}`;
+    const ttsCacheKey = `v2::${voiceTier}::${voiceName}::${language}::${text}`;
     const cachedTts = ttsAudioCache.get(ttsCacheKey);
     if (cachedTts) {
       res.json({
@@ -2451,12 +2633,20 @@ export function createApiApp(): express.Express {
 
     const synthesisWork = (async (): Promise<{ audioBase64: string; model: string }> => {
       const ttsAi = getCachedTtsClient(apiKey);
-      const uniformStylePrompt =
-        language === 'ar'
-          ? 'Fluent, bright, eloquent Modern Standard Arabic educator voice: natural native articulation, crisp consonants, smooth connected phrasing without hesitation, warm and engaging teaching tone.'
-          : 'Fluent, articulate, natural human educator voice: lively conversational rhythm, clear native pronunciation, warm engaging cadence—never stiff, monotone, or robotic.';
+      const stylePromptByLang: Record<SupportedLanguage, string> = {
+        ar: 'Expressive, warm, genuinely human Arabic mentor voice with natural breath pacing, clear Classical/Modern Standard Arabic diction, smooth emotional inflection, and effortless clarity when briefly naming a programming keyword before continuing smoothly in Arabic. Never sound mechanical, flat, or robotic.',
+        fr: 'Natural, expressive, genuinely human French educator voice with warm conversational prosody, fluid sentence liaison, and effortless educational pacing when mentioning brief code terms. Never sound mechanical or robotic.',
+        es: 'Warm, articulate, genuinely human Spanish educator voice with lively conversational cadence, natural intonation, and clear pedagogical delivery. Never sound mechanical or flat.',
+        de: 'Warm, expressive, genuinely human German mentor voice with clear natural phrasing, smooth sentence melody, and engaging classroom warmth. Never sound stiff or synthetic.',
+        tr: 'Warm, expressive, genuinely human Turkish educator voice with natural vowel harmony, fluid phrasing, and engaging teaching cadence. Never sound stiff or synthetic.',
+        en: 'Warm, articulate, genuinely human mentor voice with natural conversational breath, expressive educational cadence, and lively warmth—never flat, hurried, or robotic.',
+      };
+      const uniformStylePrompt = stylePromptByLang[language] ?? stylePromptByLang.en;
 
-      const candidateModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
+      const candidateModels =
+        voiceTier === 'studio'
+          ? ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']
+          : ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
       let base64Audio: string | undefined;
       let usedTtsModel = candidateModels[0];
       let lastTtsErr: unknown;
@@ -3078,7 +3268,7 @@ export function createApiApp(): express.Express {
 
     const candidateModels: Array<{ model: string; useLowThinking?: boolean }> = [
       { model: 'gemini-4-hydrogen', useLowThinking: true },
-      { model: 'gemini-3.1-flash-lite' },
+      { model: 'gemini-3.5-flash-lite' },
     ];
 
     for (const candidate of candidateModels) {
@@ -3446,6 +3636,521 @@ export function createApiApp(): express.Express {
     }
   );
 
+  // ============================================================================
+  // CURRICULUM MANAGEMENT & STUDENT PROGRESS ROUTES
+  // ============================================================================
+
+  function isVerifiedCurriculumAdmin(req: Request): VerifiedPiUser | null {
+    const verified = getVerifiedPiUserFromRequest(req);
+    if (!verified) return null;
+    return verified.username.trim().replace(/^@/, '').toLowerCase() === 'waeliame'
+      ? verified
+      : null;
+  }
+
+  function resolveCurriculumStudentKey(req: Request): string {
+    const pi = getVerifiedPiUserFromRequest(req);
+    if (pi?.uid) return `pi_${pi.uid}`;
+    const headerKey = (req.get('X-Student-Key') || '').trim();
+    if (/^[a-zA-Z0-9:._-]{3,80}$/.test(headerKey)) {
+      return headerKey;
+    }
+    return 'guest_learner';
+  }
+
+  app.get('/api/curriculum/courses', (req: Request, res: Response) => {
+    const admin = isVerifiedCurriculumAdmin(req);
+    const includeDrafts = Boolean(admin && req.query.includeDrafts === '1');
+    const courses = listCoursesFromStore(includeDrafts);
+    res.json({
+      courses,
+      isAdmin: Boolean(admin),
+    });
+  });
+
+  app.get('/api/curriculum/courses/:courseId', (req: Request, res: Response) => {
+    const admin = isVerifiedCurriculumAdmin(req);
+    const includeDrafts = Boolean(admin && req.query.includeDrafts === '1');
+    const course = getCourseByIdFromStore(req.params.courseId, includeDrafts || Boolean(admin));
+    if (!course) {
+      res.status(404).json({ error: 'Course not found.', code: 'COURSE_NOT_FOUND' });
+      return;
+    }
+    res.json({ course, isAdmin: Boolean(admin) });
+  });
+
+  app.get('/api/curriculum/my-progress', (req: Request, res: Response) => {
+    const studentKey = resolveCurriculumStudentKey(req);
+    const progress = readStudentProgressFromStore(studentKey);
+    res.json({ progress, studentKey });
+  });
+
+  app.post('/api/curriculum/enroll', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const courseId = typeof req.body?.courseId === 'string' ? req.body.courseId.trim() : '';
+    const lastAccessedLessonId =
+      typeof req.body?.lastAccessedLessonId === 'string' ? req.body.lastAccessedLessonId.trim() : null;
+    if (!courseId) {
+      res.status(400).json({ error: 'courseId is required.', code: 'INVALID_INPUT' });
+      return;
+    }
+    const course = getCourseByIdFromStore(courseId, Boolean(isVerifiedCurriculumAdmin(req)));
+    if (!course) {
+      res.status(404).json({ error: 'Course not found or not published.', code: 'COURSE_NOT_FOUND' });
+      return;
+    }
+    const studentKey = resolveCurriculumStudentKey(req);
+    const progress = writeStudentEnrollmentInStore(studentKey, course.id, lastAccessedLessonId);
+    res.json({ progress });
+  });
+
+  app.post('/api/curriculum/lesson-progress', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const courseId = typeof req.body?.courseId === 'string' ? req.body.courseId.trim() : '';
+    const lessonId = typeof req.body?.lessonId === 'string' ? req.body.lessonId.trim() : '';
+    const status =
+      req.body?.status === 'completed' || req.body?.status === 'in_progress'
+        ? req.body.status
+        : 'in_progress';
+    if (!courseId || !lessonId) {
+      res.status(400).json({ error: 'courseId and lessonId are required.', code: 'INVALID_INPUT' });
+      return;
+    }
+    const studentKey = resolveCurriculumStudentKey(req);
+    const progress = upsertLessonProgressInStore(studentKey, {
+      courseId,
+      lessonId,
+      status,
+      exerciseSubmittedCode:
+        typeof req.body?.exerciseSubmittedCode === 'string'
+          ? req.body.exerciseSubmittedCode.slice(0, 12000)
+          : undefined,
+      exerciseFeedback:
+        typeof req.body?.exerciseFeedback === 'string'
+          ? req.body.exerciseFeedback.slice(0, 4000)
+          : undefined,
+      exerciseScore:
+        typeof req.body?.exerciseScore === 'number' ? req.body.exerciseScore : undefined,
+      quizBestScore:
+        typeof req.body?.quizBestScore === 'number' ? req.body.quizBestScore : undefined,
+      completedAt: typeof req.body?.completedAt === 'string' ? req.body.completedAt : undefined,
+    });
+    res.json({ progress });
+  });
+
+  app.post('/api/curriculum/quiz-attempt', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const courseId = typeof req.body?.courseId === 'string' ? req.body.courseId.trim() : '';
+    const quizId = typeof req.body?.quizId === 'string' ? req.body.quizId.trim() : '';
+    if (!courseId || !quizId) {
+      res.status(400).json({ error: 'courseId and quizId are required.', code: 'INVALID_INPUT' });
+      return;
+    }
+    const scorePercent =
+      typeof req.body?.scorePercent === 'number' && Number.isFinite(req.body.scorePercent)
+        ? Math.max(0, Math.min(100, Math.round(req.body.scorePercent)))
+        : 0;
+    const studentKey = resolveCurriculumStudentKey(req);
+    const progress = recordQuizAttemptInStore(studentKey, {
+      id: typeof req.body?.id === 'string' ? req.body.id : `qa-${Date.now()}`,
+      courseId,
+      quizId,
+      lessonId: typeof req.body?.lessonId === 'string' ? req.body.lessonId : null,
+      scorePercent,
+      passed: Boolean(req.body?.passed),
+      answers: Array.isArray(req.body?.answers)
+        ? req.body.answers.map((a: unknown) => Number(a) || 0)
+        : [],
+      createdAt:
+        typeof req.body?.createdAt === 'string' ? req.body.createdAt : new Date().toISOString(),
+    });
+    res.json({ progress });
+  });
+
+  app.post('/api/curriculum/project-submit', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const courseId = typeof req.body?.courseId === 'string' ? req.body.courseId.trim() : '';
+    const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
+    const projectTitle =
+      typeof req.body?.projectTitle === 'string' ? req.body.projectTitle.trim() : 'Course Project';
+    if (!courseId || !projectId) {
+      res.status(400).json({ error: 'courseId and projectId are required.', code: 'INVALID_INPUT' });
+      return;
+    }
+    const studentKey = resolveCurriculumStudentKey(req);
+    const progress = saveProjectSubmissionInStore(studentKey, {
+      id: typeof req.body?.id === 'string' ? req.body.id : `sub-${Date.now()}`,
+      courseId,
+      projectId,
+      projectTitle,
+      isCapstone: Boolean(req.body?.isCapstone),
+      submissionCode:
+        typeof req.body?.submissionCode === 'string' ? req.body.submissionCode.slice(0, 24000) : '',
+      reflection:
+        typeof req.body?.reflection === 'string' ? req.body.reflection.slice(0, 4000) : '',
+      scorePercent:
+        typeof req.body?.scorePercent === 'number'
+          ? Math.max(0, Math.min(100, Math.round(req.body.scorePercent)))
+          : 0,
+      passed: Boolean(req.body?.passed),
+      aiFeedback:
+        typeof req.body?.aiFeedback === 'string' ? req.body.aiFeedback.slice(0, 4000) : '',
+      strengths: Array.isArray(req.body?.strengths)
+        ? req.body.strengths.map((s: unknown) => String(s)).slice(0, 6)
+        : [],
+      improvements: Array.isArray(req.body?.improvements)
+        ? req.body.improvements.map((s: unknown) => String(s)).slice(0, 6)
+        : [],
+      status: req.body?.status === 'reviewed' ? 'reviewed' : 'submitted',
+      submittedAt:
+        typeof req.body?.submittedAt === 'string'
+          ? req.body.submittedAt
+          : new Date().toISOString(),
+    });
+    res.json({ progress });
+  });
+
+  // --- STRICT @WAELIAME ADMIN CURRICULUM ROUTES ---
+
+  app.post('/api/curriculum/admin/courses', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const admin = isVerifiedCurriculumAdmin(req);
+    if (!admin) {
+      res.status(403).json({
+        error: 'Curriculum Manager write access is restricted strictly to Pi account @waeliame.',
+        code: 'ADMIN_ONLY',
+      });
+      return;
+    }
+    const course = saveCourseInStore(req.body ?? {}, true);
+    res.status(201).json({ course });
+  });
+
+  app.put('/api/curriculum/admin/courses/:courseId', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const admin = isVerifiedCurriculumAdmin(req);
+    if (!admin) {
+      res.status(403).json({
+        error: 'Curriculum Manager write access is restricted strictly to Pi account @waeliame.',
+        code: 'ADMIN_ONLY',
+      });
+      return;
+    }
+    const payload = { ...(req.body ?? {}), id: req.params.courseId };
+    const course = saveCourseInStore(payload, false);
+    res.json({ course });
+  });
+
+  app.post('/api/curriculum/admin/courses/:courseId/publish', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const admin = isVerifiedCurriculumAdmin(req);
+    if (!admin) {
+      res.status(403).json({
+        error: 'Only verified @waeliame can publish or version courses.',
+        code: 'ADMIN_ONLY',
+      });
+      return;
+    }
+    const nextStatus = req.body?.status === 'draft' ? 'draft' : 'published';
+    const versionTag = typeof req.body?.versionTag === 'string' ? req.body.versionTag : undefined;
+    const changelog = typeof req.body?.changelog === 'string' ? req.body.changelog : undefined;
+    const updated = publishOrUnpublishCourseInStore(
+      req.params.courseId,
+      nextStatus,
+      versionTag,
+      changelog
+    );
+    if (!updated) {
+      res.status(404).json({ error: 'Course not found.', code: 'COURSE_NOT_FOUND' });
+      return;
+    }
+    res.json(updated);
+  });
+
+  app.delete('/api/curriculum/admin/courses/:courseId', (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const admin = isVerifiedCurriculumAdmin(req);
+    if (!admin) {
+      res.status(403).json({
+        error: 'Only verified @waeliame can delete courses.',
+        code: 'ADMIN_ONLY',
+      });
+      return;
+    }
+    const deleted = deleteCourseFromStore(req.params.courseId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Course not found.', code: 'COURSE_NOT_FOUND' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/curriculum/admin/courses/:courseId/versions', (req: Request, res: Response) => {
+    const admin = isVerifiedCurriculumAdmin(req);
+    if (!admin) {
+      res.status(403).json({
+        error: 'Version management is restricted to @waeliame.',
+        code: 'ADMIN_ONLY',
+      });
+      return;
+    }
+    const versions = listCourseVersionsFromStore(req.params.courseId);
+    res.json({ versions });
+  });
+
+  app.post(
+    '/api/curriculum/admin/courses/:courseId/versions/restore',
+    (req: Request, res: Response) => {
+      if (!isSameOriginOrClientHeader(req)) {
+        res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+        return;
+      }
+      const admin = isVerifiedCurriculumAdmin(req);
+      if (!admin) {
+        res.status(403).json({
+          error: 'Version restoration is restricted to @waeliame.',
+          code: 'ADMIN_ONLY',
+        });
+        return;
+      }
+      const versionId = typeof req.body?.versionId === 'string' ? req.body.versionId.trim() : '';
+      const restored = restoreCourseVersionFromStore(req.params.courseId, versionId);
+      if (!restored) {
+        res.status(404).json({ error: 'Version snapshot not found.', code: 'VERSION_NOT_FOUND' });
+        return;
+      }
+      res.json({ course: restored });
+    }
+  );
+
+  // ============================================================================
+  // CURRICULUM-GROUNDED AI TUTOR COACH
+  // ============================================================================
+
+  app.post('/api/tutor/curriculum-coach', async (req: Request, res: Response) => {
+    if (!isSameOriginOrClientHeader(req)) {
+      res.status(403).json({ error: 'Invalid request origin.', code: 'INVALID_ORIGIN' });
+      return;
+    }
+    const apiKey = getConfiguredGeminiApiKey();
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'Gemini AI Tutor is currently unconfigured. Set GEMINI_API_KEY on the server.',
+        code: 'AI_UNAVAILABLE',
+      });
+      return;
+    }
+
+    const action =
+      typeof req.body?.action === 'string' ? req.body.action.trim() : 'answer';
+    const courseId = typeof req.body?.courseId === 'string' ? req.body.courseId.trim() : '';
+    const moduleId = typeof req.body?.moduleId === 'string' ? req.body.moduleId.trim() : '';
+    const lessonId = typeof req.body?.lessonId === 'string' ? req.body.lessonId.trim() : '';
+    const projectId = typeof req.body?.projectId === 'string' ? req.body.projectId.trim() : '';
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim().slice(0, 3000) : '';
+    const studentCode =
+      typeof req.body?.studentCode === 'string' ? req.body.studentCode.slice(0, 12000) : '';
+    const language = parseLanguage(req.body?.language);
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-8) : [];
+
+    const includeDrafts = Boolean(isVerifiedCurriculumAdmin(req));
+    const course = courseId ? getCourseByIdFromStore(courseId, includeDrafts) : null;
+    if (!course) {
+      res.status(404).json({ error: 'Active course not found.', code: 'COURSE_NOT_FOUND' });
+      return;
+    }
+
+    const activeModule =
+      course.modules.find((m) => m.id === moduleId) ||
+      course.modules.find((m) => m.lessons.some((l) => l.id === lessonId)) ||
+      course.modules[0];
+    const activeLesson =
+      activeModule?.lessons.find((l) => l.id === lessonId) || activeModule?.lessons[0];
+    const activeProject =
+      activeModule?.project?.id === projectId
+        ? activeModule.project
+        : course.modules.find((m) => m.project?.id === projectId)?.project ?? null;
+
+    const langDirectiveMap: Record<SupportedLanguage, string> = {
+      ar: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of explanations, feedback, practice questions, hints, and follow-ups in clear, fluent Arabic. NEVER switch mid-sentence into English prose or English phrasing. When citing Python syntax, keywords, or code snippets, wrap ONLY the short code token in backticks (e.g. `print()`, `def`) and immediately explain its meaning educationally in Arabic.',
+      fr: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of explanations, feedback, practice questions, hints, and follow-ups in clear, fluent French. NEVER mix English prose sentences. Wrap only brief Python syntax tokens in backticks and explain them in French.',
+      es: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of explanations, feedback, practice questions, hints, and follow-ups in clear, fluent Spanish. NEVER mix English prose sentences. Wrap only brief Python syntax tokens in backticks and explain them in Spanish.',
+      de: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of explanations, feedback, practice questions, hints, and follow-ups in clear, fluent German. NEVER mix English prose sentences. Wrap only brief Python syntax tokens in backticks and explain them in German.',
+      tr: 'STRICT LANGUAGE SEPARATION & EDUCATIONAL CODE FRAMING: Write 100% of explanations, feedback, practice questions, hints, and follow-ups in clear, fluent Turkish. NEVER mix English prose sentences. Wrap only brief Python syntax tokens in backticks and explain them in Turkish.',
+      en: 'Write explanations in clear, encouraging beginner-friendly English.',
+    };
+
+    const actionGuidance: Record<string, string> = {
+      simplify:
+        'Explain the active lesson in simpler everyday beginner language using one concrete analogy and small steps. Do NOT invent new requirements or skip syllabus points.',
+      answer:
+        'Answer the student question directly, strictly grounded in the active lesson objectives and content.',
+      hint:
+        'Give ONLY a helpful, progressive nudge/hint for the active coding exercise WITHOUT revealing the complete working solution.',
+      diagnose_code:
+        'Inspect the student code carefully against the exercise prompt, expected behavior, and rubric. Identify specific bugs, missing edge cases, or mistakes and explain how to fix them without dumping an unsolicited full solution unless tiny. Give a fair numeric readiness scorePercent (0-100) and passed (>=70) boolean.',
+      extra_practice:
+        'Generate ONE original extra multiple-choice practice question strictly matching the current lesson learningObjectives inside the `practiceQuestion` JSON object, plus a helpful `hint` and thorough `explanation`.',
+      evaluate_project:
+        'Evaluate the student practical project submission strictly against the active project deliverables and grading rubric. Provide fair numeric scorePercent (0-100), passed (>=70), specific strengths, and concrete improvements.',
+    };
+
+    const systemInstruction = [
+      'You are the SkillQuest Curriculum-Grounded AI Programming Tutor.',
+      langDirectiveMap[language],
+      'CRITICAL GROUNDING RULES:',
+      '1. Ground every explanation strictly in the official course syllabus provided below.',
+      '2. NEVER invent extra required deliverables, contradicting rules, or replace the structured curriculum.',
+      '3. When mode is "hint", never give away the entire complete code answer.',
+      `ACTIVE MODE: ${action} -> ${actionGuidance[action] || actionGuidance.answer}`,
+      '',
+      `COURSE: ${course.title} (${course.level}, ${course.durationWeeks} weeks)`,
+      activeModule
+        ? `MODULE (Week ${activeModule.weekNumber}): ${activeModule.title}\nModule Objectives: ${activeModule.learningObjectives.join('; ')}`
+        : '',
+      activeLesson
+        ? [
+            `LESSON: ${activeLesson.title}`,
+            `Objectives: ${activeLesson.learningObjectives.join('; ')}`,
+            `Lesson Content Excerpt:\n${activeLesson.contentMarkdown.slice(0, 1800)}`,
+            `Exercise Title: ${activeLesson.exercise.title}`,
+            `Exercise Prompt: ${activeLesson.exercise.prompt}`,
+            `Expected Behavior: ${activeLesson.exercise.expectedBehavior}`,
+            `Exercise Rubric: ${activeLesson.exercise.rubric.join(' | ')}`,
+          ].join('\n')
+        : '',
+      activeProject
+        ? [
+            `PROJECT: ${activeProject.title}`,
+            `Description: ${activeProject.description}`,
+            `Deliverables: ${activeProject.deliverables.join(' | ')}`,
+            `Rubric: ${activeProject.rubric.join(' | ')}`,
+          ].join('\n')
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const conversationContext = rawHistory
+      .filter(
+        (h): h is { role: string; content: string } =>
+          Boolean(h) &&
+          typeof (h as { content?: unknown }).content === 'string' &&
+          (h as { content: string }).content.trim().length > 0
+      )
+      .map((h) => `${h.role === 'assistant' ? 'Tutor' : 'Student'}: ${h.content.trim().slice(0, 800)}`)
+      .join('\n');
+
+    const userPrompt = [
+      conversationContext ? `Recent discussion:\n${conversationContext}` : '',
+      message ? `Student message: ${message}` : '',
+      studentCode ? `Student code submission:\n\`\`\`python\n${studentCode}\n\`\`\`` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n') || `Perform action "${action}" for lesson "${activeLesson?.title || course.title}".`;
+
+    const coachSchema = {
+      type: Type.OBJECT,
+      properties: {
+        reply: { type: Type.STRING },
+        hint: { type: Type.STRING },
+        diagnostics: { type: Type.ARRAY, items: { type: Type.STRING } },
+        scorePercent: { type: Type.INTEGER },
+        passed: { type: Type.BOOLEAN },
+        strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+        improvements: { type: Type.ARRAY, items: { type: Type.STRING } },
+        practiceQuestion: {
+          type: Type.OBJECT,
+          properties: {
+            prompt: { type: Type.STRING },
+            options: { type: Type.ARRAY, items: { type: Type.STRING } },
+            correctIndex: { type: Type.INTEGER },
+            explanation: { type: Type.STRING },
+            hint: { type: Type.STRING },
+          },
+          required: ['prompt', 'options', 'correctIndex', 'explanation', 'hint'],
+        },
+        suggestedFollowUps: { type: Type.ARRAY, items: { type: Type.STRING } },
+      },
+      required: ['reply', 'suggestedFollowUps'],
+    };
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          timeout: 35_000,
+          headers: { 'User-Agent': 'aistudio-build' },
+        },
+      });
+      const { text, modelUsed } = await generateTutorContentWithRetry(
+        ai,
+        getConfiguredGeminiModel(),
+        userPrompt,
+        systemInstruction,
+        coachSchema
+      );
+      const parsed = safeJsonParseObject(text);
+      res.json({
+        reply: typeof parsed.reply === 'string' ? parsed.reply : 'Here is your curriculum coaching response.',
+        hint: typeof parsed.hint === 'string' && parsed.hint.trim() ? parsed.hint : undefined,
+        diagnostics: Array.isArray(parsed.diagnostics)
+          ? parsed.diagnostics.map((d) => String(d)).slice(0, 6)
+          : undefined,
+        scorePercent:
+          typeof parsed.scorePercent === 'number'
+            ? Math.max(0, Math.min(100, Math.round(parsed.scorePercent)))
+            : undefined,
+        passed: typeof parsed.passed === 'boolean' ? parsed.passed : undefined,
+        strengths: Array.isArray(parsed.strengths)
+          ? parsed.strengths.map((s) => String(s)).slice(0, 6)
+          : undefined,
+        improvements: Array.isArray(parsed.improvements)
+          ? parsed.improvements.map((s) => String(s)).slice(0, 6)
+          : undefined,
+        practiceQuestion:
+          parsed.practiceQuestion && typeof parsed.practiceQuestion === 'object'
+            ? (parsed.practiceQuestion as Record<string, unknown>)
+            : undefined,
+        suggestedFollowUps: Array.isArray(parsed.suggestedFollowUps)
+          ? parsed.suggestedFollowUps.map((f) => String(f)).slice(0, 4)
+          : [],
+        model: modelUsed,
+      });
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'Curriculum AI Tutor failed.';
+      res.status(isTransientHighDemandError(err) ? 503 : 502).json({
+        error: `AI Tutor could not complete the request: ${errMsg}`,
+        code: isTransientHighDemandError(err) ? 'HIGH_DEMAND' : 'COACH_ERROR',
+      });
+    }
+  });
+
   return app;
 }
+
 

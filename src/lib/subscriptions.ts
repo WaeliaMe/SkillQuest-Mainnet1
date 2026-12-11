@@ -21,6 +21,7 @@ export interface SubscriptionPlanSpec {
 }
 
 export const FREE_STARTER_LESSONS_LIMIT = 2;
+export const FREE_AI_PREVIEW_LIMIT = 3;
 export const STARTER_INCLUDED_CATEGORIES = [
   'artificial-intelligence',
   'digital-marketing',
@@ -56,32 +57,32 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlanSpec[] = [
     features: {
       en: [
         'Full lessons in your Starter Track + AI & Marketing tracks',
-        'Deeper AI Mentor explanations & practice evaluation',
+        'Unlimited AI Assistant, Lesson Study Organizer & smart feedback',
         '+10% sustainable 24h SQT mining boost',
       ],
       ar: [
         'فتح جميع دروس مسارك الأول + مسارات الذكاء الاصطناعي والتسويق الرقمي',
-        'شروحات أعمق وتصحيح تمارين أذكى من المعلم الذكي',
+        'وصول غير محدود للمساعد الذكي وتنظيم الدروس وتصحيح التمارين',
         'تعزيز +10% لإنتاج التعدين المستدام كل 24 ساعة',
       ],
       fr: [
         'Toutes les leçons de votre parcours + IA et Marketing',
-        'Explications IA approfondies et correction de pratiques',
+        'Assistant IA illimité, organiseur de leçons et corrections',
         '+10% de boost sur le minage durable 24h',
       ],
       es: [
         'Todas las lecciones de tu ruta + IA y Marketing',
-        'Explicaciones de IA más profundas y evaluación',
+        'Asistente IA ilimitado, organizador de estudio y evaluación',
         '+10% de impulso en minería sostenible 24h',
       ],
       de: [
         'Alle Lektionen deines Starter-Pfads + KI & Marketing',
-        'Tiefere KI-Erklärungen und Übungsbewertungen',
+        'Unbegrenzter KI-Assistent, Lernplaner & Übungsbewertung',
         '+10% Bonus für nachhaltiges 24h-SQT-Mining',
       ],
       tr: [
         'İlk parkurundaki tüm dersler + YZ ve Dijital Pazarlama',
-        'Daha derin Yapay Zeka açıklamaları ve ödev değerlendirme',
+        'Sınırsız YZ Asistanı, ders planlayıcı ve ödev değerlendirme',
         '24 saatlik sürdürülebilir SQT madenciliğinde +%10 artış',
       ],
     },
@@ -106,42 +107,42 @@ export const SUBSCRIPTION_PLANS: SubscriptionPlanSpec[] = [
       tr: 'Gelişim Paketi',
     },
     taglines: {
-      en: 'Unlock all 10 career domains, full lesson library & coaching memory',
-      ar: 'فتح جميع المسارات والدورات الـ10 بالكامل + خطة دراسة وذاكرة تعليم ذكية',
-      fr: 'Débloquez les 10 domaines, toutes les leçons et la mémoire de coaching',
-      es: 'Desbloquea los 10 campos, todas las lecciones y memoria de coaching',
-      de: 'Alle 10 Fachbereiche, sämtliche Lektionen & Lern-Gedächtnis',
-      tr: '10 kariyer alanının ve tüm derslerin kilidini aç + koç hafızası',
+      en: 'Unlock all 10 career domains, AI Studio planner & full lesson library',
+      ar: 'فتح جميع المسارات والدورات الـ10 بالكامل + استوديو الذكاء الاصطناعي ومنظم الدروس',
+      fr: 'Débloquez les 10 domaines, Studio IA et la mémoire de coaching',
+      es: 'Desbloquea los 10 campos, Estudio IA y memoria de coaching',
+      de: 'Alle 10 Fachbereiche, KI-Studio & Lern-Gedächtnis',
+      tr: '10 kariyer alanı, YZ Stüdyosu ve tam ders kütüphanesi',
     },
     features: {
       en: [
         'All 10 skill domains & every sub-skill course unlocked',
-        'Personalized AI study memory & custom career roadmaps',
+        'Unlimited AI Learning Studio, custom roadmaps & study organizer',
         '+15% XP earn & +20% sustainable 24h SQT mining boost',
       ],
       ar: [
         'فتح جميع المجالات الـ10 وكافة الكورسات والدروس بدون قيود',
-        'خطة تعليمية مخصصة وذاكرة متابعة طويلة المدى مع الذكاء الاصطناعي',
+        'استوديو التعلّم بالذكاء الاصطناعي ومنظم الدروس والخطط الشخصية بلا حدود',
         '+15% XP إضافية و+20% تعزيز للتعدين اليومي المستدام',
       ],
       fr: [
         'Tous les 10 domaines et l’intégralité des cours débloqués',
-        'Mémoire de coaching IA et feuille de route personnalisée',
+        'Studio IA illimité, feuilles de route et mémoire de coaching',
         '+15% XP et +20% sur le minage durable 24h',
       ],
       es: [
         'Los 10 campos y todos los cursos desbloqueados',
-        'Memoria de aprendizaje personalizada e itinerarios IA',
+        'Estudio de Aprendizaje IA ilimitado y rutas personalizadas',
         '+15% XP y +20% en minería sostenible 24h',
       ],
       de: [
         'Alle 10 Bereiche & sämtliche Kurse freigeschaltet',
-        'Personalisiertes KI-Lerngedächtnis & Karriere-Fahrpläne',
+        'Unbegrenztes KI-Lernstudio & personalisierte Fahrpläne',
         '+15% XP und +20% auf das nachhaltige 24h-Mining',
       ],
       tr: [
         '10 beceri alanı ve tüm kurslar açık',
-        'Kişiselleştirilmiş YZ öğrenme hafızası ve yol haritası',
+        'Sınırsız YZ Öğrenme Stüdyosu ve kişisel çalışma planı',
         '+%15 XP ve 24 saatlik madencilikte +%20 artış',
       ],
     },
@@ -290,6 +291,12 @@ export function canUseLiveVoiceTutor(
   subscription?: MonthlySubscriptionState | null
 ): boolean {
   return getEffectiveSubscriptionTier(subscription) === 'pro';
+}
+
+export function canUseUnlimitedAiMentor(
+  subscription?: MonthlySubscriptionState | null
+): boolean {
+  return getEffectiveSubscriptionTier(subscription) !== 'free';
 }
 
 export function getXpMultiplierForSubscription(

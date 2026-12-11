@@ -661,12 +661,12 @@ export function WalletPage() {
                 <Crown className="w-5 h-5 text-[#FBBF24]" aria-hidden="true" />
                 <span>
                   {t({
-                    en: 'Unlock Full Curricula & Live Voice AI',
-                    ar: 'افتح جميع الدورات والمحادثة الصوتية الحية',
-                    fr: 'Débloquez tous les cours & la Voix IA Directe',
-                    es: 'Desbloquea todos los cursos y Voz IA en vivo',
-                    de: 'Alle Kurse & Live-Sprach-KI freischalten',
-                    tr: 'Tüm Kursları ve Canlı Sesli YZ Öğretmeni Aç',
+                    en: 'Unlock Full Curricula, AI Organizer & Live Voice',
+                    ar: 'افتح جميع الدورات ومنظّم الذكاء الاصطناعي والصوت الحي',
+                    fr: 'Débloquez cours, Assistant IA & Voix Directe',
+                    es: 'Desbloquea cursos, Organizador IA y Voz en vivo',
+                    de: 'Kurse, KI-Lernplaner & Live-Sprach-KI freischalten',
+                    tr: 'Tüm Kursları, YZ Planlayıcıyı ve Canlı Sesi Aç',
                   })}
                 </span>
               </h2>

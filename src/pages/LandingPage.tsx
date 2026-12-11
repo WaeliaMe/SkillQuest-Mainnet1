@@ -717,7 +717,15 @@ export function LandingPage({ onOpenLogin, onGetStarted }: LandingPageProps) {
                   <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
                     <button
                       type="button"
-                      onClick={() => navigate('assessment')}
+                      onClick={() => {
+                        if (isAuthenticated || Boolean(piUser)) {
+                          navigate('assessment');
+                        } else if (onGetStarted) {
+                          onGetStarted();
+                        } else {
+                          onOpenLogin?.();
+                        }
+                      }}
                       className="sq-btn-primary min-h-[44px] px-5 py-2.5 rounded-full text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0"
                     >
                       <CheckCircle2 className="w-4 h-4" strokeWidth={1.85} aria-hidden="true" />

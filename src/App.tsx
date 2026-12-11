@@ -25,6 +25,8 @@ import { PiAuthProvider, usePiUser } from './pi/PiAuth';
 import { AchievementsPage } from './pages/AchievementsPage';
 import { AiLearningStudioPage } from './pages/AiLearningStudioPage';
 import { AssessmentPage } from './pages/AssessmentPage';
+import { CourseDetailPage } from './pages/CourseDetailPage';
+import { CurriculumAdminPage } from './pages/CurriculumAdminPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { ExploreSkillsPage } from './pages/ExploreSkillsPage';
 import { LandingPage } from './pages/LandingPage';
@@ -55,10 +57,37 @@ function SkillQuestShell() {
   const { isAuthenticated, isPasswordRecovery } = useAuth();
   const { user: piUser } = usePiUser();
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('login');
+  const [pendingPostAuthStart, setPendingPostAuthStart] = useState(false);
   const [onboardingModalOpen, setOnboardingModalOpen] = useState(false);
   const ui = getUiCopy(preferredLanguage);
 
+  const isSignedIn = isAuthenticated || Boolean(piUser);
+
+  React.useEffect(() => {
+    if (!pendingPostAuthStart || !isSignedIn) return;
+    setPendingPostAuthStart(false);
+    setAuthModalOpen(false);
+    if (hasCompletedOnboarding) {
+      navigate('dashboard');
+    } else {
+      setOnboardingModalOpen(true);
+    }
+  }, [hasCompletedOnboarding, isSignedIn, navigate, pendingPostAuthStart]);
+
+  const handleOpenLogin = () => {
+    setPendingPostAuthStart(false);
+    setAuthModalMode('login');
+    setAuthModalOpen(true);
+  };
+
   const handleOpenGetStarted = () => {
+    if (!isSignedIn) {
+      setPendingPostAuthStart(true);
+      setAuthModalMode('signup');
+      setAuthModalOpen(true);
+      return;
+    }
     if (hasCompletedOnboarding) {
       navigate('dashboard');
       return;
@@ -67,7 +96,8 @@ function SkillQuestShell() {
   };
   const isLanding = currentView === 'landing';
   const isLegalView = currentView === 'privacy' || currentView === 'terms';
-  const hideOuterWorkspaceChrome = currentView === 'sub-skill' && isLessonTheaterActive;
+  const hideOuterWorkspaceChrome =
+    (currentView === 'sub-skill' || currentView === 'course-detail') && isLessonTheaterActive;
   const ambientSection = mapViewToSectionBackdrop(currentView);
   const dir = preferredLanguage === 'ar' ? 'rtl' : 'ltr';
 
@@ -104,7 +134,7 @@ function SkillQuestShell() {
       case 'landing':
         return (
           <LandingPage
-            onOpenLogin={() => setAuthModalOpen(true)}
+            onOpenLogin={handleOpenLogin}
             onGetStarted={handleOpenGetStarted}
           />
         );
@@ -116,6 +146,10 @@ function SkillQuestShell() {
         return <ExploreSkillsPage />;
       case 'sub-skill':
         return <SubSkillDetailPage />;
+      case 'course-detail':
+        return <CourseDetailPage />;
+      case 'admin-curriculum':
+        return <CurriculumAdminPage />;
       case 'my-learning':
         return <MyLearningPage />;
       case 'assessment':
@@ -131,7 +165,7 @@ function SkillQuestShell() {
       case 'levels':
         return <LevelsRanksPage />;
       case 'profile':
-        return <ProfilePage onOpenLogin={() => setAuthModalOpen(true)} />;
+        return <ProfilePage onOpenLogin={handleOpenLogin} />;
       case 'ai-studio':
         return <AiLearningStudioPage />;
       case 'wallet':
@@ -143,7 +177,7 @@ function SkillQuestShell() {
       default:
         return (
           <LandingPage
-            onOpenLogin={() => setAuthModalOpen(true)}
+            onOpenLogin={handleOpenLogin}
             onGetStarted={handleOpenGetStarted}
           />
         );
@@ -196,8 +230,21 @@ function SkillQuestShell() {
     <>
       <AuthModal
         isOpen={authModalOpen || isPasswordRecovery}
-        initialMode={isPasswordRecovery ? 'recovery' : 'login'}
-        onClose={() => setAuthModalOpen(false)}
+        initialMode={isPasswordRecovery ? 'recovery' : authModalMode}
+        onClose={() => {
+          setAuthModalOpen(false);
+          if (!isSignedIn) {
+            setPendingPostAuthStart(false);
+          }
+        }}
+        onAuthSuccess={() => {
+          setPendingPostAuthStart(false);
+          if (hasCompletedOnboarding) {
+            navigate('dashboard');
+          } else {
+            setOnboardingModalOpen(true);
+          }
+        }}
       />
       <CurriculumOnboardingModal
         isOpen={onboardingModalOpen}

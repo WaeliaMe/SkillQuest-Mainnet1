@@ -110,6 +110,19 @@ export function CurriculumOnboardingModal({ isOpen, onClose }: CurriculumOnboard
   };
 
   const handleStartCurriculum = () => {
+    if (!isSignedIn) {
+      setAuthError(
+        translateTriOrMulti(preferredLanguage, {
+          en: 'Please create an account or sign in first before starting your curriculum.',
+          ar: 'يرجى إنشاء حساب أو تسجيل الدخول أولاً قبل بدء المنهج التعليمي.',
+          fr: 'Veuillez d’abord créer un compte ou vous connecter avant de commencer.',
+          es: 'Crea una cuenta o inicia sesión primero antes de comenzar tu currículo.',
+          de: 'Bitte erstelle zuerst ein Konto oder melde dich an, bevor du startest.',
+          tr: 'Müfredata başlamadan önce lütfen bir hesap oluştur veya giriş yap.',
+        })
+      );
+      return;
+    }
     onClose();
     selectCurriculumAndStart(selectedCategory);
   };
@@ -411,9 +424,24 @@ export function CurriculumOnboardingModal({ isOpen, onClose }: CurriculumOnboard
           <button
             type="button"
             onClick={handleStartCurriculum}
-            className="sq-btn-lime min-h-[46px] px-6 py-2.5 rounded-full font-bold text-sm inline-flex items-center gap-2 whitespace-nowrap shrink-0"
+            className={`min-h-[46px] px-6 py-2.5 rounded-full font-bold text-sm inline-flex items-center gap-2 whitespace-nowrap shrink-0 transition-opacity ${
+              isSignedIn
+                ? 'sq-btn-lime'
+                : 'border border-white/15 bg-white/10 text-[#9CA3AF] hover:border-amber-400/50 hover:text-[#FDE68A]'
+            }`}
           >
-            <span>{copy.onboarding.startCurriculum}</span>
+            <span>
+              {isSignedIn
+                ? copy.onboarding.startCurriculum
+                : translateTriOrMulti(preferredLanguage, {
+                    en: 'Sign in first to start',
+                    ar: 'سجّل حسابك أولاً للبدء',
+                    fr: 'Connectez-vous pour commencer',
+                    es: 'Inicia sesión para empezar',
+                    de: 'Zuerst anmelden',
+                    tr: 'Başlamak için giriş yap',
+                  })}
+            </span>
             <ArrowRight className="w-4 h-4 rtl:rotate-180" />
           </button>
         </div>

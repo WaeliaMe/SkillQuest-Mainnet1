@@ -546,6 +546,24 @@ export function buildLessonCurriculumBoard(
   }
 
   if (cat === 'programming-software' || cat === 'cybersecurity') {
+    const isPythonTrack =
+      subSkill.id.toLowerCase().includes('python') ||
+      lesson.id.startsWith('les-py-') ||
+      subSkill.tags.some((tg) => tg.toLowerCase().includes('python'));
+
+    const extractedPythonCode = (() => {
+      if (!isPythonTrack) return '';
+      const raw = lesson.practicalExample || '';
+      const colonIdx = raw.indexOf(':\n');
+      if (colonIdx !== -1) {
+        return raw.slice(colonIdx + 2).trim();
+      }
+      if (/(\bdef\s|\bprint\s*\(|\bfor\s|\bwhile\s|\bimport\s|\binput\s*\(|=\s*)/.test(raw)) {
+        return raw;
+      }
+      return '';
+    })();
+
     const starterCode =
       cat === 'cybersecurity'
         ? [
@@ -556,12 +574,24 @@ export function buildLessonCurriculumBoard(
             `  enforceLeastPrivilege: true,`,
             `};`,
           ].join('\n')
-        : [
-            `// ${lesson.title}`,
-            `let topic: string = "${tag0}";`,
-            `let step: number = ${lesson.order};`,
-            `let isReady: boolean = true;`,
-          ].join('\n');
+        : isPythonTrack
+          ? extractedPythonCode ||
+            [
+              `# ${lesson.title}`,
+              `topic = "${tag0}"`,
+              `step = ${lesson.order}`,
+              ``,
+              `def main():`,
+              `    print(f"SkillQuest Python - Lesson {step}: {topic}")`,
+              ``,
+              `main()`,
+            ].join('\n')
+          : [
+              `// ${lesson.title}`,
+              `let topic: string = "${tag0}";`,
+              `let step: number = ${lesson.order};`,
+              `let isReady: boolean = true;`,
+            ].join('\n');
 
     return {
       title: lesson.title,
@@ -572,8 +602,8 @@ export function buildLessonCurriculumBoard(
       shouldShowVisual: true,
       analogyBlocks: baseAnalogy,
       codeExample: {
-        language: 'typescript',
-        title: 'index.ts',
+        language: isPythonTrack ? 'python' : 'typescript',
+        title: isPythonTrack ? 'main.py' : 'index.ts',
         code: starterCode,
         caption: lesson.objectives[0],
       },
@@ -1191,11 +1221,20 @@ export const aiTutorService: AiTutorServiceAdapter = {
         : Array.isArray(boardRaw.scenes)
           ? boardRaw.scenes
           : [];
+    const reqLang: LearningLanguage = request.language ?? 'en';
+    const fallbackSceneWord = translateTriOrMulti(reqLang, {
+      en: 'Scene',
+      ar: 'المشهد',
+      fr: 'Scène',
+      es: 'Escena',
+      de: 'Szene',
+      tr: 'Sahne',
+    });
     const parsedScenes: VideoLessonScene[] = rawScenes
       .filter((s): s is VideoLessonScene => Boolean(s) && typeof s === 'object')
       .map((s, idx) => ({
         id: typeof s.id === 'string' && s.id.trim() ? s.id : `scene-${idx + 1}`,
-        title: typeof s.title === 'string' ? s.title : `Scene ${idx + 1}`,
+        title: typeof s.title === 'string' ? s.title : `${fallbackSceneWord} ${idx + 1}`,
         narration: typeof s.narration === 'string' ? s.narration : '',
         visualKind:
           s.visualKind === 'nano_image' ||
@@ -1225,6 +1264,35 @@ export const aiTutorService: AiTutorServiceAdapter = {
       }))
       .filter((s) => s.narration.trim().length > 0);
 
+    const localizedFallbackPrompts = translateTriOrMulti(reqLang, {
+      en: STUDIO_MODE_META[request.mode].suggestedPrompts,
+      ar: [
+        'اشرح لي الفكرة بأسلوب أبسط ومثال عملي',
+        'اعرض لي مخططاً بصرياً يوضح التسلسل',
+        'اختبر فهمي بسؤال تطبيقي سريع',
+      ],
+      fr: [
+        'Explique-moi cette notion avec un exemple concret',
+        'Montre-moi un schéma visuel clair',
+        'Teste ma compréhension avec une question rapide',
+      ],
+      es: [
+        'Explícamelo con un ejemplo práctico sencillo',
+        'Muéstrame un diagrama visual paso a paso',
+        'Pon a prueba lo aprendido con una pregunta rápida',
+      ],
+      de: [
+        'Erkläre es mir mit einem einfachen Praxisbeispiel',
+        'Zeige mir ein klares Ablaufdiagramm',
+        'Teste mein Verständnis mit einer kurzen Frage',
+      ],
+      tr: [
+        'Bunu günlük bir örnekle daha sade anlat',
+        'Adım adım görsel bir şema göster',
+        'Kısa bir soruyla anladığımı test et',
+      ],
+    });
+
     return {
       reply: typeof data.reply === 'string' ? data.reply : '',
       cycleStage: normalizeCycleStage(data.cycleStage),
@@ -1232,7 +1300,7 @@ export const aiTutorService: AiTutorServiceAdapter = {
       hint: typeof data.hint === 'string' && data.hint.trim() ? data.hint.trim() : undefined,
       suggestedPrompts: Array.isArray(data.suggestedPrompts)
         ? data.suggestedPrompts.filter((p): p is string => typeof p === 'string').slice(0, 4)
-        : STUDIO_MODE_META[request.mode].suggestedPrompts,
+        : localizedFallbackPrompts,
       memoryUpdate:
         data.memoryUpdate && typeof data.memoryUpdate === 'object'
           ? (data.memoryUpdate as TutorMemoryUpdate)
@@ -1346,7 +1414,7 @@ export const aiTutorService: AiTutorServiceAdapter = {
 
   async requestSpeechAudio(
     text: string,
-    voiceName: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr' = 'Zephyr',
+    voiceName: 'Puck' | 'Charon' | 'Kore' | 'Fenrir' | 'Zephyr' = 'Charon',
     language: LearningLanguage = 'en',
     voiceTier: 'lite' | 'studio' = 'lite'
   ) {
@@ -1421,7 +1489,7 @@ export const aiTutorService: AiTutorServiceAdapter = {
 
     return {
       dataUrl: data.dataUrl,
-      model: typeof data.model === 'string' ? data.model : 'gemini-3.1-flash-lite-image',
+      model: typeof data.model === 'string' ? data.model : 'gemini-3.5-flash-lite',
       provider: data.provider === 'openai' ? 'openai' : 'gemini',
       caption: typeof data.caption === 'string' ? data.caption : undefined,
       cached: Boolean(data.cached),

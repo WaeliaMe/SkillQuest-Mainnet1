@@ -151,14 +151,18 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthSucces
   const handleContinueWithPi = async () => {
     setErrorMessage(null);
     if (piUser) {
-      markOnboardingCompleted();
-      finishSuccess('dashboard');
+      if (mode === 'login') {
+        markOnboardingCompleted();
+      }
+      finishSuccess(hasCompletedOnboarding ? 'dashboard' : 'assessment');
       return;
     }
     const verified = await piSignIn();
     if (verified) {
-      markOnboardingCompleted();
-      finishSuccess('dashboard');
+      if (mode === 'login') {
+        markOnboardingCompleted();
+      }
+      finishSuccess(hasCompletedOnboarding ? 'dashboard' : 'assessment');
     } else if (piError) {
       setErrorMessage(piError);
     }
@@ -167,8 +171,10 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthSucces
   const handleContinueWithGoogle = async () => {
     setErrorMessage(null);
     if (googleUser) {
-      markOnboardingCompleted();
-      finishSuccess('dashboard');
+      if (mode === 'login') {
+        markOnboardingCompleted();
+      }
+      finishSuccess(hasCompletedOnboarding ? 'dashboard' : 'assessment');
       return;
     }
     setGoogleBusy(true);
@@ -178,7 +184,7 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthSucces
         setErrorMessage(result.error);
         return;
       }
-      if (!result.isNewUser || hasCompletedOnboarding) {
+      if (mode === 'login' && (!result.isNewUser || hasCompletedOnboarding)) {
         markOnboardingCompleted();
       }
       showToast(
@@ -348,23 +354,43 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthSucces
     }
   };
 
-  const heading = translateTriOrMulti(preferredLanguage, {
-    en: 'Sign in to SkillQuest',
-    ar: 'تسجيل الدخول إلى SkillQuest',
-    fr: 'Connexion à SkillQuest',
-    es: 'Inicia sesión en SkillQuest',
-    de: 'Bei SkillQuest anmelden',
-    tr: 'SkillQuest’e Giriş Yap',
-  });
+  const heading =
+    mode === 'signup'
+      ? translateTriOrMulti(preferredLanguage, {
+          en: 'Create Your SkillQuest Account',
+          ar: 'أنشئ حسابك في SkillQuest للبدء',
+          fr: 'Créer votre compte SkillQuest',
+          es: 'Crea tu cuenta en SkillQuest',
+          de: 'SkillQuest-Konto erstellen',
+          tr: 'SkillQuest Hesabını Oluştur',
+        })
+      : translateTriOrMulti(preferredLanguage, {
+          en: 'Sign in to SkillQuest',
+          ar: 'تسجيل الدخول إلى SkillQuest',
+          fr: 'Connexion à SkillQuest',
+          es: 'Inicia sesión en SkillQuest',
+          de: 'Bei SkillQuest anmelden',
+          tr: 'SkillQuest’e Giriş Yap',
+        });
 
-  const subtitle = translateTriOrMulti(preferredLanguage, {
-    en: 'Continue with Pi Network or Google to save XP, streaks, and curriculum progress.',
-    ar: 'سجّل الدخول عبر Pi Network أو Google لحفظ نقاطك وسلسلة الأيام ومنهجك التعليمي.',
-    fr: 'Continuez avec Pi Network ou Google pour sauvegarder votre progression.',
-    es: 'Continúa con Pi Network o Google para guardar tu progreso.',
-    de: 'Melde dich mit Pi Network oder Google an, um deinen Fortschritt zu sichern.',
-    tr: 'İlerlemeni kaydetmek için Pi Network veya Google ile devam et.',
-  });
+  const subtitle =
+    mode === 'signup'
+      ? translateTriOrMulti(preferredLanguage, {
+          en: 'Register with Pi Network, Google, or Email first so we can save your courses, XP, and progress.',
+          ar: 'أنشئ حسابك عبر Pi Network أو Google أو البريد الإلكتروني أولاً لحفظ دروسك ونقاطك وتقدّمك.',
+          fr: 'Inscrivez-vous avec Pi Network, Google ou e-mail pour enregistrer vos cours et XP.',
+          es: 'Regístrate con Pi Network, Google o correo para guardar tus cursos y progreso.',
+          de: 'Registriere dich zuerst mit Pi Network, Google oder E-Mail, um deinen Lernfortschritt zu sichern.',
+          tr: 'Kurslarını ve ilerlemeni kaydetmek için önce Pi Network, Google veya e-posta ile kayıt ol.',
+        })
+      : translateTriOrMulti(preferredLanguage, {
+          en: 'Continue with Pi Network or Google to save XP, streaks, and curriculum progress.',
+          ar: 'سجّل الدخول عبر Pi Network أو Google لحفظ نقاطك وسلسلة الأيام ومنهجك التعليمي.',
+          fr: 'Continuez avec Pi Network ou Google pour sauvegarder votre progression.',
+          es: 'Continúa con Pi Network o Google para guardar tu progreso.',
+          de: 'Melde dich mit Pi Network oder Google an, um deinen Fortschritt zu sichern.',
+          tr: 'İlerlemeni kaydetmek için Pi Network veya Google ile devam et.',
+        });
 
   return (
     <div
@@ -497,22 +523,58 @@ export function AuthModal({ isOpen, initialMode = 'login', onClose, onAuthSucces
         </div>
 
         {isConfigured && (
-          <div className="pt-1">
+          <div className="pt-1 space-y-2">
             {!showEmailForm ? (
-              <button
-                type="button"
-                onClick={() => setShowEmailForm(true)}
-                className="w-full py-2 text-xs text-[#9CA3AF] hover:text-[#E5E7EB] transition-colors"
-              >
-                {translateTriOrMulti(preferredLanguage, {
-                  en: 'Or sign in with email & password',
-                  ar: 'أو تسجيل الدخول بالبريد الإلكتروني وكلمة المرور',
-                  fr: 'Ou se connecter par e-mail',
-                  es: 'O iniciar con correo y contraseña',
-                  de: 'Oder mit E-Mail und Passwort anmelden',
-                  tr: 'Veya e-posta ve şifre ile giriş yap',
-                })}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowEmailForm(true)}
+                  className="w-full py-2 text-xs font-medium text-[#C4B5FD] hover:text-[#B6F36A] transition-colors"
+                >
+                  {mode === 'signup'
+                    ? translateTriOrMulti(preferredLanguage, {
+                        en: 'Or create an account with email & password',
+                        ar: 'أو أنشئ حساباً بالبريد الإلكتروني وكلمة المرور',
+                        fr: 'Ou créer un compte par e-mail',
+                        es: 'O crear cuenta con correo y contraseña',
+                        de: 'Oder Konto mit E-Mail und Passwort erstellen',
+                        tr: 'Veya e-posta ve şifre ile hesap oluştur',
+                      })
+                    : translateTriOrMulti(preferredLanguage, {
+                        en: 'Or sign in with email & password',
+                        ar: 'أو تسجيل الدخول بالبريد الإلكتروني وكلمة المرور',
+                        fr: 'Ou se connecter par e-mail',
+                        es: 'O iniciar con correo y contraseña',
+                        de: 'Oder mit E-Mail und Passwort anmelden',
+                        tr: 'Veya e-posta ve şifre ile giriş yap',
+                      })}
+                </button>
+                <div className="text-center">
+                  <button
+                    type="button"
+                    onClick={() => switchMode(mode === 'signup' ? 'login' : 'signup')}
+                    className="text-[11px] text-[#9CA3AF] hover:text-[#E5E7EB] transition-colors"
+                  >
+                    {mode === 'signup'
+                      ? translateTriOrMulti(preferredLanguage, {
+                          en: 'Already have an account? Sign in',
+                          ar: 'لديك حساب بالفعل؟ تسجيل الدخول',
+                          fr: 'Déjà un compte ? Se connecter',
+                          es: '¿Ya tienes cuenta? Inicia sesión',
+                          de: 'Schon ein Konto? Anmelden',
+                          tr: 'Zaten hesabın var mı? Giriş yap',
+                        })
+                      : translateTriOrMulti(preferredLanguage, {
+                          en: 'New to SkillQuest? Create an account',
+                          ar: 'مستخدم جديد؟ أنشئ حسابك الآن',
+                          fr: 'Nouveau sur SkillQuest ? Créer un compte',
+                          es: '¿Nuevo en SkillQuest? Crea una cuenta',
+                          de: 'Neu bei SkillQuest? Konto erstellen',
+                          tr: 'Yeni misin? Hesap oluştur',
+                        })}
+                  </button>
+                </div>
+              </>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-3.5 pt-3 border-t border-white/10">
                 {mode === 'signup' && (

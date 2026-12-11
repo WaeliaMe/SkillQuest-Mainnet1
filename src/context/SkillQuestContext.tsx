@@ -22,6 +22,8 @@ import {
 import { normalizeLearningLanguage, translateTriOrMulti } from '../lib/languages';
 import {
   canUseLiveVoiceTutor,
+  canUseUnlimitedAiMentor,
+  FREE_AI_PREVIEW_LIMIT,
   getEffectiveSubscriptionTier,
   getMiningBoostPercentForSubscription,
   getSubscriptionPlan,
@@ -29,6 +31,7 @@ import {
   isLessonUnlocked,
   isSubSkillUnlocked,
 } from '../lib/subscriptions';
+import { stopAllVoiceAudio } from '../services/voiceAudioEngine';
 import { deriveLearningMemorySummary } from '../services/aiTutorService';
 import {
   addNotificationToFirestore,
@@ -66,6 +69,7 @@ import {
 
 export const MINING_CYCLE_MS = 24 * 60 * 60 * 1000;
 const PI_SESSION_STORAGE_KEY = 'sq_pi_session_token_v1';
+const FREE_AI_TURNS_STORAGE_KEY = 'sq_free_ai_turns_used_v1';
 
 export interface MiningYieldBreakdown {
   base: number;
@@ -90,6 +94,7 @@ interface NavigateOptions {
   categoryFilter?: SkillCategoryId | 'all';
   subSkillId?: string;
   lessonId?: string;
+  courseId?: string;
   walletTab?: WalletTabOption;
 }
 
@@ -103,6 +108,7 @@ interface SkillQuestContextValue {
   currentView: ViewRoute;
   selectedQuestId: string;
   selectedSubSkillId: string;
+  selectedCourseId: string;
   selectedLessonId: string | null;
   selectedWalletTab: WalletTabOption;
   setSelectedWalletTab: (tab: WalletTabOption) => void;
@@ -130,6 +136,10 @@ interface SkillQuestContextValue {
   setDailyCheckInModalOpen: (open: boolean) => void;
   navigate: (view: ViewRoute, options?: NavigateOptions) => void;
   openSubSkillLesson: (subSkillId: string, lessonId?: string) => void;
+  openCourse: (courseId: string, lessonId?: string, autoLaunchTheater?: boolean) => void;
+  autoLaunchCourseTheater: boolean;
+  setAutoLaunchCourseTheater: (launch: boolean) => void;
+  grantCurriculumXp: (xpAmount: number, sqtAmount: number, sourceLabel: string, lessonIdCompleted?: string) => void;
   openAiStudio: (intent?: AiStudioLaunchIntent) => void;
   clearAiStudioLaunchIntent: () => void;
   applyTutorMemoryUpdate: (update: {
@@ -184,6 +194,9 @@ interface SkillQuestContextValue {
   isSubscribed: boolean;
   isProSubscribed: boolean;
   canAccessLiveVoice: boolean;
+  canAccessFullAi: boolean;
+  freeAiTurnsRemaining: number;
+  consumeFreeAiTurn: () => boolean;
   starterSubSkillId: string;
   isSubSkillAccessible: (subSkillId: string, categoryId?: string) => boolean;
   isLessonAccessible: (
@@ -534,7 +547,9 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   const [selectedSubSkillId, setSelectedSubSkillId] = useState<string>(
     () => profile.activeSubSkillId ?? SUB_SKILLS[4]?.id ?? SUB_SKILLS[0].id
   );
+  const [selectedCourseId, setSelectedCourseId] = useState<string>('course-python-foundations');
   const [selectedLessonId, setSelectedLessonId] = useState<string | null>(null);
+  const [autoLaunchCourseTheater, setAutoLaunchCourseTheater] = useState<boolean>(false);
   const [selectedWalletTab, setSelectedWalletTab] = useState<WalletTabOption>('deposit');
   const [exploreCategoryFilter, setExploreCategoryFilter] = useState<SkillCategoryId | 'all'>('all');
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -545,6 +560,16 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   const [isLessonTheaterActive, setLessonTheaterActive] = useState(false);
   const [cloudNotifications, setCloudNotifications] = useState<FirestoreNotificationDoc[]>([]);
   const [dailyCheckInModalOpen, setDailyCheckInModalOpen] = useState(false);
+  const [freeAiTurnsUsed, setFreeAiTurnsUsed] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
+    try {
+      const raw = window.localStorage.getItem(FREE_AI_TURNS_STORAGE_KEY);
+      const parsed = raw ? Number(raw) : 0;
+      return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const firestoreHydratedUidRef = useRef<string | null>(null);
@@ -911,6 +936,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   }, []);
 
   const navigate = useCallback((view: ViewRoute, options?: NavigateOptions) => {
+    stopAllVoiceAudio(true);
     if (options?.questId) {
       setSelectedQuestId(options.questId);
     }
@@ -920,13 +946,16 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
     if (options?.subSkillId) {
       setSelectedSubSkillId(options.subSkillId);
     }
+    if (options?.courseId) {
+      setSelectedCourseId(options.courseId);
+    }
     if (options?.lessonId !== undefined) {
       setSelectedLessonId(options.lessonId);
     }
     if (options?.walletTab) {
       setSelectedWalletTab(options.walletTab);
     }
-    if (view !== 'sub-skill') {
+    if (view !== 'sub-skill' && view !== 'course-detail') {
       setLessonTheaterActive(false);
     }
     if (typeof window !== 'undefined') {
@@ -946,6 +975,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
 
   const openSubSkillLesson = useCallback(
     (subSkillId: string, lessonId?: string) => {
+      stopAllVoiceAudio(true);
       const targetLessonId =
         lessonId ??
         getContinueLessonForSubSkill(
@@ -978,6 +1008,91 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     [profile.completedLessonIds, profile.lastLessonBySubSkill]
+  );
+
+  const openCourse = useCallback(
+    (courseId: string, lessonId?: string, autoLaunchTheater = false) => {
+      stopAllVoiceAudio(true);
+      setSelectedCourseId(courseId || 'course-python-foundations');
+      setSelectedLessonId(lessonId ?? null);
+      setAutoLaunchCourseTheater(autoLaunchTheater);
+      setCurrentView('course-detail');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    []
+  );
+
+  const grantCurriculumXp = useCallback(
+    (xpAmount: number, sqtAmount: number, sourceLabel: string, lessonIdCompleted?: string) => {
+      const xpMult = getXpMultiplierForSubscription(
+        profileRef.current.subscription?.status === 'active'
+          ? profileRef.current.subscription
+          : null
+      );
+      const awardedXp = Math.max(0, Math.round(xpAmount * xpMult));
+      const awardedSqt = Math.max(0, round4(sqtAmount));
+
+      persistAndSetProfile((prev) => {
+        const prevCompleted = prev.completedLessonIds ?? [];
+        const nextCompleted =
+          lessonIdCompleted && !prevCompleted.includes(lessonIdCompleted)
+            ? [...prevCompleted, lessonIdCompleted]
+            : prevCompleted;
+
+        const existingHistory = prev.tokenHistory ?? [];
+        const nextHistory: TokenTransaction[] =
+          awardedSqt > 0
+            ? [
+                {
+                  id: `sqt-curr-${Date.now()}`,
+                  amount: awardedSqt,
+                  source: 'lesson' as const,
+                  label: `${sourceLabel} (+${awardedSqt} SQT)`,
+                  createdAt: new Date().toISOString(),
+                },
+                ...existingHistory,
+              ].slice(0, 50)
+            : existingHistory;
+
+        const nextSkills = [...prev.skillsProgress];
+        const progIdx = nextSkills.findIndex((s) => s.categoryId === 'programming-software');
+        if (progIdx >= 0) {
+          nextSkills[progIdx] = {
+            ...nextSkills[progIdx],
+            proficiency: Math.min(100, nextSkills[progIdx].proficiency + 4),
+          };
+        } else {
+          nextSkills.push({
+            skillName: 'Python Programming',
+            categoryId: 'programming-software',
+            proficiency: 12,
+            questsCompleted: 0,
+          });
+        }
+
+        const draft: LearnerProfile = {
+          ...prev,
+          xp: prev.xp + awardedXp,
+          skillTokens: round4((prev.skillTokens ?? 0) + awardedSqt),
+          tokenHistory: nextHistory,
+          weeklyEarnedXp: prev.weeklyEarnedXp + awardedXp,
+          streakDays: Math.max(1, prev.streakDays),
+          completedLessonIds: nextCompleted,
+          skillsProgress: nextSkills,
+        };
+        const ach = evaluateUnlockedAchievements(draft);
+        return {
+          ...draft,
+          xp: draft.xp + ach.bonusXp,
+          unlockedAchievementIds: ach.unlockedIds,
+        };
+      }, sourceLabel);
+
+      if (awardedXp > 0 || awardedSqt > 0) {
+        playRewardChime();
+      }
+    },
+    [persistAndSetProfile]
   );
 
   const saveLessonSessionProgress = useCallback(
@@ -1058,6 +1173,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   }, []);
 
   const openAiStudio = useCallback((intent?: AiStudioLaunchIntent) => {
+    stopAllVoiceAudio(true);
     if (intent?.subSkillId) {
       setSelectedSubSkillId(intent.subSkillId);
     }
@@ -1276,9 +1392,13 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       );
 
       setExploreCategoryFilter(categoryId);
-      openSubSkillLesson(matchingSubSkill.id);
+      if (categoryId === 'programming-software') {
+        openCourse('course-python-foundations');
+      } else {
+        openSubSkillLesson(matchingSubSkill.id);
+      }
     },
-    [openSubSkillLesson, persistAndSetProfile, preferredLanguage, showToast]
+    [openCourse, openSubSkillLesson, persistAndSetProfile, preferredLanguage, showToast]
   );
 
   const activeSubscription = useMemo<MonthlySubscriptionState | null>(() => {
@@ -1297,6 +1417,25 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
   const isSubscribed = effectiveSubscriptionTier !== 'free';
   const isProSubscribed = effectiveSubscriptionTier === 'pro';
   const canAccessLiveVoice = canUseLiveVoiceTutor(activeSubscription);
+  const canAccessFullAi = canUseUnlimitedAiMentor(activeSubscription);
+  const freeAiTurnsRemaining = canAccessFullAi
+    ? Number.POSITIVE_INFINITY
+    : Math.max(0, FREE_AI_PREVIEW_LIMIT - freeAiTurnsUsed);
+
+  const consumeFreeAiTurn = useCallback(() => {
+    if (canAccessFullAi) return true;
+    if (freeAiTurnsUsed >= FREE_AI_PREVIEW_LIMIT) {
+      return false;
+    }
+    const next = Math.min(FREE_AI_PREVIEW_LIMIT, freeAiTurnsUsed + 1);
+    setFreeAiTurnsUsed(next);
+    try {
+      window.localStorage.setItem(FREE_AI_TURNS_STORAGE_KEY, String(next));
+    } catch {
+      // Ignore storage error
+    }
+    return true;
+  }, [canAccessFullAi, freeAiTurnsUsed]);
 
   const starterSubSkillId = useMemo(() => {
     if (profile.activeSubSkillId) return profile.activeSubSkillId;
@@ -2737,6 +2876,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       currentView,
       selectedQuestId,
       selectedSubSkillId,
+      selectedCourseId,
       selectedLessonId,
       selectedWalletTab,
       setSelectedWalletTab,
@@ -2764,6 +2904,10 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       setDailyCheckInModalOpen,
       navigate,
       openSubSkillLesson,
+      openCourse,
+      autoLaunchCourseTheater,
+      setAutoLaunchCourseTheater,
+      grantCurriculumXp,
       openAiStudio,
       clearAiStudioLaunchIntent,
       applyTutorMemoryUpdate,
@@ -2797,6 +2941,9 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       isSubscribed,
       isProSubscribed,
       canAccessLiveVoice,
+      canAccessFullAi,
+      freeAiTurnsRemaining,
+      consumeFreeAiTurn,
       starterSubSkillId,
       isSubSkillAccessible,
       isLessonAccessible,
@@ -2813,6 +2960,7 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       currentView,
       selectedQuestId,
       selectedSubSkillId,
+      selectedCourseId,
       selectedLessonId,
       selectedWalletTab,
       exploreCategoryFilter,
@@ -2837,6 +2985,9 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       dailyCheckInModalOpen,
       navigate,
       openSubSkillLesson,
+      openCourse,
+      autoLaunchCourseTheater,
+      grantCurriculumXp,
       openAiStudio,
       clearAiStudioLaunchIntent,
       applyTutorMemoryUpdate,
@@ -2869,6 +3020,9 @@ export function SkillQuestProvider({ children }: { children: React.ReactNode }) 
       isSubscribed,
       isProSubscribed,
       canAccessLiveVoice,
+      canAccessFullAi,
+      freeAiTurnsRemaining,
+      consumeFreeAiTurn,
       starterSubSkillId,
       isSubSkillAccessible,
       isLessonAccessible,

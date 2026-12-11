@@ -113,8 +113,10 @@ export function mapViewToSectionBackdrop(view: ViewRoute): SectionBackdropKey | 
     case 'assessment':
       return 'assessment';
     case 'sub-skill':
+    case 'course-detail':
       return 'lesson';
     case 'skill-map':
+    case 'admin-curriculum':
       return 'skill-map';
     case 'portfolio':
       return 'portfolio';
